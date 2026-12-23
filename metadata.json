@@ -1,0 +1,6 @@
+{
+  "name": "FinansRapor",
+  "description": "Excel ve CSV finans dosyalarını ayrıştırarak günlük hazır TXT raporu oluşturan, GitHub Pages uyumlu istemci taraflı araç.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

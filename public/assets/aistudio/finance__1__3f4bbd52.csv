@@ -1,0 +1,26 @@
+TOTAL IN,TOTAL IN DEPOSIT,TOTAL IN OTHERS,TOTAL OUT,TOTAL OUT WITHDRAW,TOTAL OUT OTHERS,PROFIT,FEE,LAST PROFIT,LAST PROFIT PAYMENT,LAST PROFIT OTHERS
+20459365.52,10560315.52,9899050,-17998849.00,-2354066,-15644783,2460516.52,2407888.22,52628.30,8206249.52,-5745733.00
+
+TITLE,IN,OUT,PROFIT
+Deposit Other,9899050.00,0.00,9899050.00
+Withdraw Other,0.00,-15644783.00,-15644783.00
+Deposit with Neopays Bank Transfer,182410.10,0.00,182410.10
+Deposit with Safepay Bank Transfer,2379211.00,0.00,2379211.00
+Direct Deposit,4862159.00,0.00,4862159.00
+Deposit with Mpay Fast Havale,1797760.00,0.00,1797760.00
+Deposit with MPay EFT,207149.00,0.00,207149.00
+Deposit with Neopays Credit Card,28248.00,0.00,28248.00
+Deposit with Safepay Credit Card,21200.00,0.00,21200.00
+Deposit with HavalePay Bank Transfer,421215.00,0.00,421215.00
+Deposit with Mpay Crypto,44554.60,0.00,44554.60
+Withdraw with HavalePay Bank Transfer,0.00,-90250.00,-90250.00
+Deposit with Luckpay Bank Transfer,576505.00,0.00,576505.00
+Withdraw with Manuel Bank Transfer,0.00,-1722738.00,-1722738.00
+Withdraw with Luckpay Bank Transfer,0.00,-52200.00,-52200.00
+Withdraw with Neopays Bank Transfer,0.00,-3000.00,-3000.00
+Withdraw with Safepay Bank Transfer,0.00,-80928.00,-80928.00
+Deposit with PlusPay Bank Transfer,20400.00,0.00,20400.00
+Direct Withdraw,0.00,-375150.00,-375150.00
+Deposit with Safepay Crypto,19503.82,0.00,19503.82
+Withdraw with Mpay Bank Transfer,0.00,-28000.00,-28000.00
+Withdraw with Mpay Crypto,0.00,-1800.00,-1800.00

@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Calendar,
   FileSpreadsheet,
+  ListChecks,
   LogOut,
   Percent,
   ShieldAlert,
@@ -14,6 +15,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { BonusCalculator } from './components/BonusCalculator';
+import { BonusWagering } from './components/BonusWagering';
 import {
   clearSessionUnlock,
   isSessionUnlocked,
@@ -97,7 +99,7 @@ function formatHeaderDate(isoDate: string): string {
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUnlocked, setIsUnlocked] = useState<boolean>(() => isSessionUnlocked());
-  const [activeTab, setActiveTab] = useState<'report' | 'bonus' | 'risk'>('report');
+  const [activeTab, setActiveTab] = useState<'report' | 'bonus' | 'wager' | 'risk'>('report');
   const [settings, setSettings] = useState<ReportSettings>(loadSettings);
   const [isoDate, setIsoDate] = useState<string>(getTodayIso);
   const [parsedFile, setParsedFile] = useState<ParsedFileResult | null>(null);
@@ -248,6 +250,22 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('wager')}
+            className={`flex items-center gap-3 px-4 lg:px-6 py-2.5 text-[13px] font-medium rounded-lg lg:rounded-none text-left transition-colors whitespace-nowrap ${
+              activeTab === 'wager'
+                ? 'bg-[#2b2b40]/60 text-white'
+                : 'text-[#9899ac] hover:bg-[#2b2b40]/35 hover:text-white'
+            }`}
+          >
+            <ListChecks
+              className={`w-4 h-4 shrink-0 ${
+                activeTab === 'wager' ? 'text-[#3699ff]' : 'text-[#6c7293]'
+              }`}
+            />
+            <span>Bonus Çevrimleri</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('risk')}
             className={`flex items-center gap-3 px-4 lg:px-6 py-2.5 text-[13px] font-medium rounded-lg lg:rounded-none text-left transition-colors whitespace-nowrap ${
               activeTab === 'risk'
@@ -285,7 +303,9 @@ export default function App() {
               ? 'Günlük Rapor'
               : activeTab === 'bonus'
                 ? 'Bonus Hesaplama'
-                : 'Risk Analizi'}
+                : activeTab === 'wager'
+                  ? 'Bonus Çevrimleri'
+                  : 'Risk Analizi'}
           </h1>
 
           {activeTab === 'report' && (
@@ -302,6 +322,8 @@ export default function App() {
         <main className="flex-1 px-5 sm:px-8 py-6 max-w-[1440px] w-full mx-auto space-y-6">
           {activeTab === 'bonus' ? (
             <BonusCalculator />
+          ) : activeTab === 'wager' ? (
+            <BonusWagering />
           ) : activeTab === 'risk' ? (
             <RiskAnalysis />
           ) : (

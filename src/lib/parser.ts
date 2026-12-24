@@ -450,8 +450,14 @@ function sortGroups(
     templateOrder.map((name, idx) => [normalizeText(name), idx])
   );
   const normHayali = normalizeText(hayaliName || 'Hayali');
+  const isBankTurk = (name: string) =>
+    normalizeText(name).replace(/ü/g, 'u') === 'bankturk';
 
   return [...groups].sort((a, b) => {
+    const aIsBankTurk = isBankTurk(a.name);
+    const bIsBankTurk = isBankTurk(b.name);
+    if (aIsBankTurk !== bIsBankTurk) return aIsBankTurk ? -1 : 1;
+
     const aIsHayali = normalizeText(a.name) === normHayali;
     const bIsHayali = normalizeText(b.name) === normHayali;
     if (aIsHayali !== bIsHayali) return aIsHayali ? 1 : -1;

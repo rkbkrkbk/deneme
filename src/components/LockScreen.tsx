@@ -13,8 +13,8 @@ interface StoredLock {
 
 // Yalnızca tuzlanmış PBKDF2-SHA256 özeti saklanır; düz şifre kodda bulunmaz.
 const CONFIGURED_LOCK: StoredLock = {
-  salt: 'pOAqsL9e1+qsKOO3+0sqQQ==',
-  hash: 'Kg8Wc59MU4V6Sc9vwJoskkUESjZp4NMnt9bpAZ50JGM=',
+  salt: 'sna2jPQtbjsUCgitTSZu2A==',
+  hash: '1CXOh2GwZqoAFWaPLjTYCOSa5jA/oLt+yYIsxDr3MHY=',
   iterations: 120_000,
 };
 

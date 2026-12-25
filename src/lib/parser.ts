@@ -26,6 +26,70 @@ function normalizeText(value: string): string {
     .replace(/\s+/g, ' ');
 }
 
+const TURKISH_MOJIBAKE_PAIRS: Array<[string, string]> = [
+  // Lowercase Turkish (UTF-8 misread as Windows-1252 or Latin-1)
+  ['\u00C5\u0178', 'ş'], // ÅŸ
+  ['\u00C5\u009F', 'ş'], // Å\x9F
+  ['\u00C4\u00B1', 'ı'], // Ä±
+  ['\u00C3\u00A7', 'ç'], // Ã§
+  ['\u00C4\u0178', 'ğ'], // ÄŸ
+  ['\u00C4\u009F', 'ğ'], // Ä\x9F
+  ['\u00C3\u00B6', 'ö'], // Ã¶
+  ['\u00C3\u00BC', 'ü'], // Ã¼
+  // Uppercase Turkish (UTF-8 misread as Windows-1252 or Latin-1)
+  ['\u00C5\u017E', 'Ş'], // Åž
+  ['\u00C5\u009E', 'Ş'], // Å\x9E
+  ['\u00C4\u00B0', 'İ'], // Ä°
+  ['\u00C3\u2021', 'Ç'], // Ã‡
+  ['\u00C3\u0087', 'Ç'], // Ã\x87
+  ['\u00C4\u017E', 'Ğ'], // Äž
+  ['\u00C4\u009E', 'Ğ'], // Ä\x9E
+  ['\u00C3\u2013', 'Ö'], // Ã–
+  ['\u00C3\u0096', 'Ö'], // Ã\x96
+  ['\u00C3\u0153', 'Ü'], // Ãœ
+  ['\u00C3\u009C', 'Ü'], // Ã\x9C
+  // Extra common broken symbols in TR Excel exports
+  ['\u00E2\u201A\u00BA', '₺'],
+  ['\u00C2\u00A0', ' '],
+  ['\u00C3\u00A2', 'â'],
+  ['\u00C3\u00AE', 'î'],
+  ['\u00C3\u00BB', 'û'],
+];
+
+/**
+ * Repairs UTF-8 Turkish text that was wrongly decoded as Latin-1 / Windows-1252
+ * (e.g. "ÅŸ" -> "ş", "Ä±" -> "ı", "Ã§" -> "ç").
+ */
+export function fixTurkishMojibake(text: string): string {
+  if (!text || !/[\u00C2-\u00C5\u00E2]/.test(text)) return text;
+  let fixed = text;
+  for (const [broken, clean] of TURKISH_MOJIBAKE_PAIRS) {
+    if (fixed.includes(broken)) {
+      fixed = fixed.split(broken).join(clean);
+    }
+  }
+  return fixed;
+}
+
+/**
+ * Decodes raw CSV/TXT bytes safely: prefers strict UTF-8, falls back to Windows-1254 (Turkish),
+ * and strips any leading UTF-8 BOM.
+ */
+export function decodeTextBuffer(data: ArrayBuffer | Uint8Array): string {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  let text = '';
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      text = new TextDecoder('windows-1254').decode(bytes);
+    } catch {
+      text = new TextDecoder('utf-8').decode(bytes);
+    }
+  }
+  return fixTurkishMojibake(text.replace(/^\uFEFF/, ''));
+}
+
 /**
  * Parses numeric values from CSV/XLSX cells, supporting both US (1234.56 / 1,234.56)
  * and TR (1.234,56) formatting.
@@ -249,7 +313,8 @@ export async function parseUploadedFile(file: File): Promise<ParsedFileResult> {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
 
   if (ext === 'csv' || ext === 'txt') {
-    const text = await file.text();
+    const buffer = await file.arrayBuffer();
+    const text = decodeTextBuffer(buffer);
     return parseCsvText(text, file.name, file.size);
   }
 
@@ -267,7 +332,9 @@ export async function parseUploadedFile(file: File): Promise<ParsedFileResult> {
       defval: '',
     });
     const stringGrid = grid.map((r) =>
-      Array.isArray(r) ? r.map((cell) => (cell == null ? '' : String(cell))) : []
+      Array.isArray(r)
+        ? r.map((cell) => (cell == null ? '' : fixTurkishMojibake(String(cell))))
+        : []
     );
     return extractFromGrid(stringGrid, file.name, file.size);
   }

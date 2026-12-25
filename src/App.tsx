@@ -4,18 +4,20 @@ import {
   ArrowUpRight,
   Calendar,
   FileSpreadsheet,
-  ListChecks,
+  Gift,
   LogOut,
   Percent,
   ShieldAlert,
   ShieldCheck,
   Upload,
+  UserMinus,
   Wallet,
   X,
   Layers,
 } from 'lucide-react';
 import { BonusCalculator } from './components/BonusCalculator';
-import { BonusWagering } from './components/BonusWagering';
+import { GhostPlayersAuto } from './components/GhostPlayersAuto';
+import { GwBonusAnalyzer } from './components/GwBonusAnalyzer';
 import {
   clearSessionUnlock,
   isSessionUnlocked,
@@ -99,7 +101,7 @@ function formatHeaderDate(isoDate: string): string {
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUnlocked, setIsUnlocked] = useState<boolean>(() => isSessionUnlocked());
-  const [activeTab, setActiveTab] = useState<'report' | 'bonus' | 'wager' | 'risk'>('report');
+  const [activeTab, setActiveTab] = useState<'report' | 'bonus' | 'risk' | 'ghosts' | 'gw'>('report');
   const [settings, setSettings] = useState<ReportSettings>(loadSettings);
   const [isoDate, setIsoDate] = useState<string>(getTodayIso);
   const [parsedFile, setParsedFile] = useState<ParsedFileResult | null>(null);
@@ -212,7 +214,7 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="py-3 lg:py-5 px-3 lg:px-0 flex lg:flex-col gap-1" aria-label="Ana menü">
+        <nav className="py-3 lg:py-5 px-3 lg:px-0 flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible" aria-label="Ana menü">
           <div className="hidden lg:block px-6 pb-2 text-[10px] font-semibold uppercase tracking-widest text-[#6c7293]">
             İşlemler
           </div>
@@ -250,22 +252,6 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('wager')}
-            className={`flex items-center gap-3 px-4 lg:px-6 py-2.5 text-[13px] font-medium rounded-lg lg:rounded-none text-left transition-colors whitespace-nowrap ${
-              activeTab === 'wager'
-                ? 'bg-[#2b2b40]/60 text-white'
-                : 'text-[#9899ac] hover:bg-[#2b2b40]/35 hover:text-white'
-            }`}
-          >
-            <ListChecks
-              className={`w-4 h-4 shrink-0 ${
-                activeTab === 'wager' ? 'text-[#3699ff]' : 'text-[#6c7293]'
-              }`}
-            />
-            <span>Bonus Çevrimleri</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setActiveTab('risk')}
             className={`flex items-center gap-3 px-4 lg:px-6 py-2.5 text-[13px] font-medium rounded-lg lg:rounded-none text-left transition-colors whitespace-nowrap ${
               activeTab === 'risk'
@@ -279,6 +265,38 @@ export default function App() {
               }`}
             />
             <span>Risk Analizi</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('ghosts')}
+            className={`flex items-center gap-3 px-4 lg:px-6 py-2.5 text-[13px] font-medium rounded-lg lg:rounded-none text-left transition-colors whitespace-nowrap ${
+              activeTab === 'ghosts'
+                ? 'bg-[#2b2b40]/60 text-white'
+                : 'text-[#9899ac] hover:bg-[#2b2b40]/35 hover:text-white'
+            }`}
+          >
+            <UserMinus
+              className={`w-4 h-4 shrink-0 ${
+                activeTab === 'ghosts' ? 'text-[#3699ff]' : 'text-[#6c7293]'
+              }`}
+            />
+            <span>Çekip Gelmeyenler</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('gw')}
+            className={`flex items-center gap-3 px-4 lg:px-6 py-2.5 text-[13px] font-medium rounded-lg lg:rounded-none text-left transition-colors whitespace-nowrap ${
+              activeTab === 'gw'
+                ? 'bg-[#2b2b40]/60 text-white'
+                : 'text-[#9899ac] hover:bg-[#2b2b40]/35 hover:text-white'
+            }`}
+          >
+            <Gift
+              className={`w-4 h-4 shrink-0 ${
+                activeTab === 'gw' ? 'text-[#3699ff]' : 'text-[#6c7293]'
+              }`}
+            />
+            <span>Şans Bonusu (GW)</span>
           </button>
         </nav>
 
@@ -303,9 +321,11 @@ export default function App() {
               ? 'Günlük Rapor'
               : activeTab === 'bonus'
                 ? 'Bonus Hesaplama'
-                : activeTab === 'wager'
-                  ? 'Bonus Çevrimleri'
-                  : 'Risk Analizi'}
+                : activeTab === 'ghosts'
+                  ? 'Çekip Gelmeyenler'
+                  : activeTab === 'gw'
+                    ? 'Şans Bonusu (GW)'
+                    : 'Risk Analizi'}
           </h1>
 
           {activeTab === 'report' && (
@@ -322,8 +342,10 @@ export default function App() {
         <main className="flex-1 px-5 sm:px-8 py-6 max-w-[1440px] w-full mx-auto space-y-6">
           {activeTab === 'bonus' ? (
             <BonusCalculator />
-          ) : activeTab === 'wager' ? (
-            <BonusWagering />
+          ) : activeTab === 'ghosts' ? (
+            <GhostPlayersAuto />
+          ) : activeTab === 'gw' ? (
+            <GwBonusAnalyzer />
           ) : activeTab === 'risk' ? (
             <RiskAnalysis />
           ) : (

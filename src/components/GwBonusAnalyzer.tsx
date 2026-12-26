@@ -29,6 +29,7 @@ import {
   buildGwCsv,
   buildGwSlackReport,
   DEFAULT_GW_CONFIG,
+  downloadGwRecommendedXlsx,
   formatGwAmount,
   formatIsoToTrDate,
   GwAlgorithmConfig,
@@ -40,7 +41,7 @@ import {
 } from '../lib/gwAnalyzer';
 import { foldAscii } from '../lib/ghostParser';
 
-const STORAGE_KEY = 'gw_analyzer_config_v1';
+const STORAGE_KEY = 'gw_analyzer_config_v2';
 
 type SegmentFilter =
   | 'all'
@@ -395,6 +396,21 @@ export function GwBonusAnalyzer() {
     const filename = `gw-analiz-${analysis.summary.dateRangeStartIso || 'rapor'}-${analysis.summary.dateRangeEndIso || ''}.csv`;
     triggerCsvDownload(csv, filename);
   }, [analysis, filteredPlayers]);
+
+  const recommendedForExport = useMemo(() => {
+    if (!analysis) return [];
+    return analysis.players.filter(
+      (p) =>
+        p.recommendedBonus > 0 &&
+        (agentFilter === 'all' || p.primaryAgent === agentFilter)
+    );
+  }, [analysis, agentFilter]);
+
+  const handleExportRecommendedXlsx = useCallback(() => {
+    if (!analysis || recommendedForExport.length === 0) return;
+    const filename = `gw-onerilenler-${analysis.summary.dateRangeStartIso || 'rapor'}-${analysis.summary.dateRangeEndIso || ''}.xlsx`;
+    downloadGwRecommendedXlsx(recommendedForExport, filename);
+  }, [analysis, recommendedForExport]);
 
   const handleResetAll = useCallback(() => {
     setFile1(null);
@@ -1273,12 +1289,12 @@ export function GwBonusAnalyzer() {
                   </select>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={handleCopySlack}
                     disabled={filteredPlayers.length === 0}
-                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#3699ff]/15 text-[#8fc7ff] border border-[#3699ff]/30 hover:bg-[#3699ff]/25 disabled:opacity-40 transition-colors"
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#3699ff]/15 text-[#8fc7ff] border border-[#3699ff]/30 hover:bg-[#3699ff]/25 disabled:opacity-40 transition-colors whitespace-nowrap"
                   >
                     {copiedSlack ? (
                       <>
@@ -1294,12 +1310,22 @@ export function GwBonusAnalyzer() {
                   </button>
                   <button
                     type="button"
-                    onClick={handleExportCsv}
-                    disabled={filteredPlayers.length === 0}
-                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#11877b] text-white hover:bg-[#0e7469] disabled:opacity-40 transition-colors"
+                    onClick={handleExportRecommendedXlsx}
+                    disabled={recommendedForExport.length === 0}
+                    title="oyuncu | GW Miktarı | @temsilci formatında Excel indir"
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#11877b] text-white hover:bg-[#0e7469] disabled:opacity-40 transition-colors whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Excel (CSV)
+                    GW Önerilenler Excel İndir
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    disabled={filteredPlayers.length === 0}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#2b2b40] text-[#e8eaf0] hover:bg-[#3a3a54] disabled:opacity-40 transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Detaylı Excel (CSV)
                   </button>
                 </div>
               </div>

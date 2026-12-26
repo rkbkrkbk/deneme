@@ -90,17 +90,17 @@ export interface GwAlgorithmConfig {
 }
 
 export const DEFAULT_GW_CONFIG: GwAlgorithmConfig = {
-  baseLossRatePct: 5,
+  baseLossRatePct: 2.5,
   cashoutMultiplier: 3,
-  serialBoostPct: 20,
-  dormantBoostPct: 15,
-  singleDepositCapPct: 50,
-  singleDepNoWdCapPct: 30,
-  serialDailyCapPct: 25,
-  maxWithdrawRatioPct: 80,
-  minLossThreshold: 500,
+  serialBoostPct: 10,
+  dormantBoostPct: 10,
+  singleDepositCapPct: 25,
+  singleDepNoWdCapPct: 15,
+  serialDailyCapPct: 15,
+  maxWithdrawRatioPct: 70,
+  minLossThreshold: 1000,
   minBonus: 100,
-  maxBonus: 5000,
+  maxBonus: 1500,
   roundStep: 50,
   dormantDaysThreshold: 7,
   rareMaxDeposits: 2,
@@ -1189,6 +1189,54 @@ export function buildGwCsv(players: GwPlayerAnalysis[]): string {
     );
   }
   return '\uFEFF' + lines.join('\r\n');
+}
+
+function formatAtHandle(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return '';
+  return clean.startsWith('@') ? clean : `@${clean}`;
+}
+
+/**
+ * Builds clean 3-column rows for GW-recommended players:
+ * [@oyuncu, GW miktarı, @temsilci]
+ */
+export function buildGwRecommendedRows(
+  players: GwPlayerAnalysis[]
+): Array<[string, string | number, string]> {
+  const eligible = players
+    .filter((p) => p.recommendedBonus > 0)
+    .sort((a, b) => b.recommendedBonus - a.recommendedBonus || b.priorityScore - a.priorityScore);
+
+  const rows: Array<[string, string | number, string]> = [
+    ['Oyuncu', 'GW Miktarı', 'Temsilci'],
+  ];
+
+  for (const p of eligible) {
+    rows.push([
+      p.loginName.trim(),
+      p.recommendedBonus,
+      p.primaryAgent === 'Atanmamış' ? 'Temsilcisiz' : formatAtHandle(p.primaryAgent),
+    ]);
+  }
+
+  return rows;
+}
+
+/**
+ * Downloads a real 3-column .xlsx workbook of GW-recommended players
+ * in the format: @oyuncu | GW miktarı | @temsilci
+ */
+export function downloadGwRecommendedXlsx(
+  players: GwPlayerAnalysis[],
+  filename: string
+): void {
+  const rows = buildGwRecommendedRows(players);
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{ wch: 28 }, { wch: 14 }, { wch: 24 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'GW Önerilenler');
+  XLSX.writeFile(wb, filename);
 }
 
 /**

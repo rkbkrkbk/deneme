@@ -1,0 +1,1091 @@
+import * as XLSX from 'xlsx';
+import {
+  formatGwAmount,
+  formatIsoToTrDate,
+  GwAlgorithmConfig,
+  GwDailyDeposit,
+  GwParsedFile,
+  GwTransaction,
+} from './gwAnalyzer';
+
+export interface GwLifeConfig extends GwAlgorithmConfig {
+  /** Block GW if player is profitable or break-even in their entire Life history */
+  blockIfLifeProfitable: boolean;
+  /** Block GW if Life withdraw/deposit ratio exceeds this % */
+  maxLifeWithdrawRatioPct: number;
+  /** Extra conservative % boost when Life net loss >= lifeMidLossThreshold */
+  lifeMidBoostPct: number;
+  lifeMidLossThreshold: number;
+  /** Extra conservative % boost when Life net loss >= lifeHighLossThreshold */
+  lifeHighBoostPct: number;
+  lifeHighLossThreshold: number;
+}
+
+export const DEFAULT_GW_LIFE_CONFIG: GwLifeConfig = {
+  baseLossRatePct: 2.5,
+  cashoutMultiplier: 3,
+  serialBoostPct: 10,
+  dormantBoostPct: 10,
+  singleDepositCapPct: 25,
+  singleDepNoWdCapPct: 15,
+  serialDailyCapPct: 15,
+  maxWithdrawRatioPct: 70,
+  minLossThreshold: 1000,
+  minBonus: 100,
+  maxBonus: 1500,
+  roundStep: 50,
+  dormantDaysThreshold: 7,
+  rareMaxDeposits: 2,
+  serialMinDailyCount: 2,
+  vipLossThreshold: 25000,
+  allowSingleDepNoWd: true,
+  blockIfLifeProfitable: true,
+  maxLifeWithdrawRatioPct: 85,
+  lifeMidBoostPct: 10,
+  lifeMidLossThreshold: 50000,
+  lifeHighBoostPct: 20,
+  lifeHighLossThreshold: 150000,
+};
+
+export interface GwMonthlyStat {
+  monthKey: string; // YYYY-MM
+  label: string; // e.g. "Oca 26"
+  deposit: number;
+  withdraw: number;
+  depositCount: number;
+  withdrawCount: number;
+  netLoss: number;
+}
+
+export type GwLifeTrend =
+  | 'new'
+  | 'rising'
+  | 'steady'
+  | 'falling'
+  | 'comeback'
+  | 'dormant';
+
+export type GwBehaviorStyle =
+  | 'serial_heavy'
+  | 'big_ticket'
+  | 'regular_steady'
+  | 'rare_visitor'
+  | 'one_timer';
+
+export type GwLifeSegment =
+  | 'period_last_wd'
+  | 'after_period_wd'
+  | 'life_winner'
+  | 'period_winner'
+  | 'high_wd_ratio'
+  | 'single_dep_wd'
+  | 'single_dep_no_wd'
+  | 'serial_period'
+  | 'life_vip_loss'
+  | 'falling_regular'
+  | 'comeback_player'
+  | 'inactive_high_life';
+
+export interface GwLifePlayerAnalysis {
+  userKey: string;
+  loginName: string;
+  email: string;
+  primaryAgent: string;
+
+  // Life (entire uploaded dataset, e.g. 12 months)
+  lifeDeposit: number;
+  lifeWithdraw: number;
+  lifeNetLoss: number;
+  lifeWithdrawRatioPct: number;
+  lifeDepositCount: number;
+  lifeWithdrawCount: number;
+  lifeActiveDays: number;
+  lifeSerialDays: number;
+  lifeAvgDeposit: number;
+  lifeMaxSingleDeposit: number;
+  lifeMaxDailyDepositSum: number;
+  lifeMaxDailyDepositCount: number;
+  lifeFirstDepositDate: string | null;
+  lifeFirstDepositIso: string | null;
+  lifeLastDepositDate: string | null;
+  lifeLastDepositIso: string | null;
+  lifeLastWithdrawDate: string | null;
+  lifeLastTxType: 'Deposit' | 'Withdraw';
+  lifeLastTxDate: string;
+  lifeLastTxIso: string;
+  lifeDaysSinceLastDeposit: number | null;
+  lifeAvgGapDays: number | null;
+  lifeLongestGapDays: number | null;
+  lifePeakHourWindow: string; // e.g. "Akşam (18:00–24:00)"
+  lifePeakWeekday: string; // e.g. "Cumartesi"
+  lifeTenureDays: number; // days from first tx to dataset max date
+  monthly: GwMonthlyStat[];
+
+  // Selected Period (focus window)
+  isActiveInPeriod: boolean;
+  periodDeposit: number;
+  periodWithdraw: number;
+  periodNetLoss: number;
+  periodWithdrawRatioPct: number;
+  periodDepositCount: number;
+  periodWithdrawCount: number;
+  periodActiveDays: number;
+  periodSerialDays: number;
+  periodIsSerial: boolean;
+  periodAvgDeposit: number;
+  periodMaxSingleDeposit: number;
+  periodMaxDailyDepositSum: number;
+  periodMaxDailyDepositCount: number;
+  periodMaxDailyDepositDate: string;
+  periodLastTxType: 'Deposit' | 'Withdraw' | null;
+  periodLastTxDate: string | null;
+  periodDaysSinceLastDeposit: number | null;
+  periodDailyDeposits: GwDailyDeposit[];
+  withdrewAfterPeriodEnd: boolean;
+
+  // Behavioral insights (plain Turkish labels)
+  trend: GwLifeTrend;
+  trendNote: string;
+  behaviorStyle: GwBehaviorStyle;
+  behaviorLabel: string;
+  segments: GwLifeSegment[];
+
+  // Decision outputs
+  tier: 'high' | 'recommended' | 'review' | 'blocked';
+  blockReason: string | null;
+  recommendedBonus: number;
+  maxCashout: number;
+  priorityScore: number; // 0-100
+  reasons: string[];
+}
+
+export interface GwLifeSummary {
+  dataStartIso: string;
+  dataEndIso: string;
+  dataStartLabel: string;
+  dataEndLabel: string;
+  dataSpanDays: number;
+  rangeStartIso: string;
+  rangeEndIso: string;
+  rangeStartLabel: string;
+  rangeEndLabel: string;
+  rangeSpanDays: number;
+  totalRows: number;
+  totalDepositRows: number;
+  totalWithdrawRows: number;
+  fixedHour24Count: number;
+  duplicateRowsRemoved: number;
+  uniqueUsersTotal: number;
+  activeInPeriodCount: number;
+  inactiveInPeriodCount: number;
+  eligibleCount: number;
+  highPriorityCount: number;
+  blockedPeriodLastWdCount: number;
+  blockedLifeWinnerCount: number;
+  fallingRegularCount: number;
+  comebackCount: number;
+  inactiveHighLifeCount: number;
+  periodDepositTotal: number;
+  periodWithdrawTotal: number;
+  periodNetLossTotal: number;
+  lifeDepositTotal: number;
+  lifeWithdrawTotal: number;
+  lifeNetLossTotal: number;
+  totalRecommendedBonus: number;
+  totalMaxCashoutExposure: number;
+  agents: string[];
+}
+
+export interface GwLifePreparedData {
+  dataStartIso: string;
+  dataEndIso: string;
+  dataSpanDays: number;
+  totalRows: number;
+  totalDepositRows: number;
+  totalWithdrawRows: number;
+  fixedHour24Count: number;
+  duplicateRowsRemoved: number;
+  byUser: Map<string, GwTransaction[]>;
+}
+
+export interface GwLifeResult {
+  summary: GwLifeSummary;
+  players: GwLifePlayerAnalysis[];
+}
+
+const MONTH_SHORT_TR = [
+  'Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz',
+  'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara',
+];
+
+const WEEKDAY_TR = [
+  'Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi',
+];
+
+function isGenericAgent(agent: string): boolean {
+  const norm = agent.trim().toLowerCase();
+  return !norm || norm === 'agent' || norm === 'system' || norm === 'admin' || norm === '-';
+}
+
+function diffDaysIso(fromIso: string, toIso: string): number {
+  const [fy, fm, fd] = fromIso.split('-').map(Number);
+  const [ty, tm, td] = toIso.split('-').map(Number);
+  return Math.max(
+    0,
+    Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000)
+  );
+}
+
+export function addDaysIso(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+function monthLabel(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  const shortY = String(y).slice(-2);
+  return `${MONTH_SHORT_TR[(m - 1) % 12]} ${shortY}`;
+}
+
+function roundDownToStep(value: number, step: number): number {
+  if (value <= 0) return 0;
+  const safe = Math.max(1, step);
+  return Math.floor(value / safe) * safe;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function getHourWindowLabel(hour: number): string {
+  if (hour >= 0 && hour < 6) return 'Gece (00:00–06:00)';
+  if (hour >= 6 && hour < 12) return 'Sabah (06:00–12:00)';
+  if (hour >= 12 && hour < 18) return 'Öğlen (12:00–18:00)';
+  return 'Akşam (18:00–24:00)';
+}
+
+/**
+ * Step 1 (runs once per file upload): merges, deduplicates, sorts chronologically,
+ * and groups all transactions by user for instant date-range re-analysis even on 12-month exports.
+ */
+export function prepareGwLifeData(parsedFiles: GwParsedFile[]): GwLifePreparedData {
+  const seen = new Set<string>();
+  const allTx: GwTransaction[] = [];
+  let duplicateRowsRemoved = 0;
+  let fixedHour24Count = 0;
+  let totalDepositRows = 0;
+  let totalWithdrawRows = 0;
+
+  for (const file of parsedFiles) {
+    fixedHour24Count += file.meta.fixedHour24Count;
+    duplicateRowsRemoved += file.meta.duplicateCount;
+    for (const tx of file.transactions) {
+      const key = `${tx.type}:${tx.id}`;
+      if (tx.id && !tx.id.startsWith('row-')) {
+        if (seen.has(key)) {
+          duplicateRowsRemoved++;
+          continue;
+        }
+        seen.add(key);
+      }
+      allTx.push(tx);
+      if (tx.type === 'Deposit') totalDepositRows++;
+      else totalWithdrawRows++;
+    }
+  }
+
+  allTx.sort((a, b) => {
+    if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+    const idA = Number(a.id);
+    const idB = Number(b.id);
+    if (Number.isFinite(idA) && Number.isFinite(idB) && idA !== idB) return idA - idB;
+    return a.id.localeCompare(b.id);
+  });
+
+  const dataStartIso =
+    allTx.length > 0
+      ? allTx.reduce((min, tx) => (tx.dateIso < min ? tx.dateIso : min), allTx[0].dateIso)
+      : '';
+  const dataEndIso =
+    allTx.length > 0
+      ? allTx.reduce((max, tx) => (tx.dateIso > max ? tx.dateIso : max), allTx[0].dateIso)
+      : '';
+  const dataSpanDays =
+    dataStartIso && dataEndIso ? diffDaysIso(dataStartIso, dataEndIso) + 1 : 0;
+
+  const byUser = new Map<string, GwTransaction[]>();
+  for (const tx of allTx) {
+    const arr = byUser.get(tx.userKey);
+    if (arr) arr.push(tx);
+    else byUser.set(tx.userKey, [tx]);
+  }
+
+  return {
+    dataStartIso,
+    dataEndIso,
+    dataSpanDays,
+    totalRows: allTx.length,
+    totalDepositRows,
+    totalWithdrawRows,
+    fixedHour24Count,
+    duplicateRowsRemoved,
+    byUser,
+  };
+}
+
+/**
+ * Step 2 (fast O(N) pass): computes full Life profile + selected Focus Date Range metrics
+ * and conservative Life-aware GW recommendations with 3x max cashout rule.
+ */
+export function analyzeGwLife(
+  prepared: GwLifePreparedData,
+  rangeStartIso: string,
+  rangeEndIso: string,
+  config: GwLifeConfig = DEFAULT_GW_LIFE_CONFIG
+): GwLifeResult {
+  const safeStart = rangeStartIso || prepared.dataStartIso;
+  const safeEnd = rangeEndIso || prepared.dataEndIso;
+  const rangeSpanDays = safeStart && safeEnd ? diffDaysIso(safeStart, safeEnd) + 1 : 0;
+
+  const players: GwLifePlayerAnalysis[] = [];
+  const agentSet = new Set<string>();
+
+  let periodDepositTotal = 0;
+  let periodWithdrawTotal = 0;
+  let lifeDepositTotal = 0;
+  let lifeWithdrawTotal = 0;
+
+  for (const [userKey, txs] of prepared.byUser.entries()) {
+    const firstTx = txs[0];
+    const lastTx = txs[txs.length - 1];
+
+    let loginName = lastTx.loginName;
+    let email = lastTx.email;
+    let primaryAgent = '';
+    for (let i = txs.length - 1; i >= 0; i--) {
+      if (!email && txs[i].email) email = txs[i].email;
+      if (!primaryAgent && !isGenericAgent(txs[i].agent)) {
+        primaryAgent = txs[i].agent.trim();
+      }
+      if (txs[i].loginName && loginName.includes('@') && !txs[i].loginName.includes('@')) {
+        loginName = txs[i].loginName;
+      }
+    }
+    if (!primaryAgent) primaryAgent = 'Atanmamış';
+    agentSet.add(primaryAgent);
+
+    // Accumulate Life & Period metrics in one pass
+    let lifeDeposit = 0;
+    let lifeWithdraw = 0;
+    let lifeDepositCount = 0;
+    let lifeWithdrawCount = 0;
+    let lifeMaxSingleDeposit = 0;
+    let lifeFirstDep: GwTransaction | null = null;
+    let lifeLastDep: GwTransaction | null = null;
+    let lifeLastWd: GwTransaction | null = null;
+    const lifeDailyMap = new Map<string, GwDailyDeposit>();
+    const monthMap = new Map<string, GwMonthlyStat>();
+    const hourBuckets = [0, 0, 0, 0]; // 0-6, 6-12, 12-18, 18-24
+    const weekdayCounts = [0, 0, 0, 0, 0, 0, 0];
+
+    let periodDeposit = 0;
+    let periodWithdraw = 0;
+    let periodDepositCount = 0;
+    let periodWithdrawCount = 0;
+    let periodMaxSingleDeposit = 0;
+    let periodLastTx: GwTransaction | null = null;
+    let periodLastDep: GwTransaction | null = null;
+    const periodDailyMap = new Map<string, GwDailyDeposit>();
+    let withdrewAfterPeriodEnd = false;
+
+    for (const tx of txs) {
+      const mKey = tx.dateIso.slice(0, 7);
+      let mStat = monthMap.get(mKey);
+      if (!mStat) {
+        mStat = {
+          monthKey: mKey,
+          label: monthLabel(mKey),
+          deposit: 0,
+          withdraw: 0,
+          depositCount: 0,
+          withdrawCount: 0,
+          netLoss: 0,
+        };
+        monthMap.set(mKey, mStat);
+      }
+
+      const inPeriod = tx.dateIso >= safeStart && tx.dateIso <= safeEnd;
+      if (tx.type === 'Deposit') {
+        lifeDeposit += tx.amount;
+        lifeDepositCount++;
+        if (tx.amount > lifeMaxSingleDeposit) lifeMaxSingleDeposit = tx.amount;
+        if (!lifeFirstDep) lifeFirstDep = tx;
+        lifeLastDep = tx;
+        mStat.deposit += tx.amount;
+        mStat.depositCount++;
+
+        const ld = lifeDailyMap.get(tx.dateIso);
+        if (ld) {
+          ld.count++;
+          ld.total += tx.amount;
+        } else {
+          lifeDailyMap.set(tx.dateIso, { dateIso: tx.dateIso, count: 1, total: tx.amount });
+        }
+
+        const dt = new Date(tx.timestamp);
+        const hr = dt.getHours();
+        hourBuckets[Math.min(3, Math.floor(hr / 6))]++;
+        weekdayCounts[dt.getDay()]++;
+
+        if (inPeriod) {
+          periodDeposit += tx.amount;
+          periodDepositCount++;
+          if (tx.amount > periodMaxSingleDeposit) periodMaxSingleDeposit = tx.amount;
+          periodLastTx = tx;
+          periodLastDep = tx;
+          const pd = periodDailyMap.get(tx.dateIso);
+          if (pd) {
+            pd.count++;
+            pd.total += tx.amount;
+          } else {
+            periodDailyMap.set(tx.dateIso, { dateIso: tx.dateIso, count: 1, total: tx.amount });
+          }
+        }
+      } else {
+        lifeWithdraw += tx.amount;
+        lifeWithdrawCount++;
+        lifeLastWd = tx;
+        mStat.withdraw += tx.amount;
+        mStat.withdrawCount++;
+
+        if (inPeriod) {
+          periodWithdraw += tx.amount;
+          periodWithdrawCount++;
+          periodLastTx = tx;
+        } else if (tx.dateIso > safeEnd) {
+          withdrewAfterPeriodEnd = true;
+        }
+      }
+    }
+
+    lifeDepositTotal += lifeDeposit;
+    lifeWithdrawTotal += lifeWithdraw;
+    periodDepositTotal += periodDeposit;
+    periodWithdrawTotal += periodWithdraw;
+
+    const lifeNetLoss = lifeDeposit - lifeWithdraw;
+    const lifeWithdrawRatioPct =
+      lifeDeposit > 0 ? (lifeWithdraw / lifeDeposit) * 100 : lifeWithdrawCount > 0 ? 100 : 0;
+    const lifeAvgDeposit = lifeDepositCount > 0 ? lifeDeposit / lifeDepositCount : 0;
+    const lifeDailyArr = Array.from(lifeDailyMap.values()).sort((a, b) =>
+      a.dateIso.localeCompare(b.dateIso)
+    );
+    const lifeActiveDays = lifeDailyArr.length;
+    const lifeSerialDays = lifeDailyArr.filter((d) => d.count >= config.serialMinDailyCount).length;
+    let lifeMaxDailyDepositSum = 0;
+    let lifeMaxDailyDepositCount = 0;
+    for (const d of lifeDailyArr) {
+      if (d.total > lifeMaxDailyDepositSum) lifeMaxDailyDepositSum = d.total;
+      if (d.count > lifeMaxDailyDepositCount) lifeMaxDailyDepositCount = d.count;
+    }
+
+    let lifeAvgGapDays: number | null = null;
+    let lifeLongestGapDays: number | null = null;
+    if (lifeDailyArr.length >= 2) {
+      let sumGap = 0;
+      let maxGap = 0;
+      for (let i = 1; i < lifeDailyArr.length; i++) {
+        const g = diffDaysIso(lifeDailyArr[i - 1].dateIso, lifeDailyArr[i].dateIso);
+        sumGap += g;
+        if (g > maxGap) maxGap = g;
+      }
+      lifeAvgGapDays = sumGap / (lifeDailyArr.length - 1);
+      lifeLongestGapDays = maxGap;
+    }
+
+    const lifeDaysSinceLastDeposit = lifeLastDep
+      ? diffDaysIso(lifeLastDep.dateIso, prepared.dataEndIso)
+      : null;
+    const lifeTenureDays = diffDaysIso(firstTx.dateIso, prepared.dataEndIso) + 1;
+
+    // Peak hour & weekday
+    let peakHrIdx = 0;
+    for (let i = 1; i < 4; i++) if (hourBuckets[i] > hourBuckets[peakHrIdx]) peakHrIdx = i;
+    let peakDayIdx = 0;
+    for (let i = 1; i < 7; i++) if (weekdayCounts[i] > weekdayCounts[peakDayIdx]) peakDayIdx = i;
+    const lifePeakHourWindow = lifeDepositCount > 0 ? getHourWindowLabel(peakHrIdx * 6 + 1) : '—';
+    const lifePeakWeekday = lifeDepositCount > 0 ? WEEKDAY_TR[peakDayIdx] : '—';
+
+    // Monthly array (chronological)
+    const monthly = Array.from(monthMap.values())
+      .map((m) => ({ ...m, netLoss: m.deposit - m.withdraw }))
+      .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+
+    // Selected Period metrics
+    const isActiveInPeriod = periodDepositCount > 0 || periodWithdrawCount > 0;
+    const periodNetLoss = periodDeposit - periodWithdraw;
+    const periodWithdrawRatioPct =
+      periodDeposit > 0
+        ? (periodWithdraw / periodDeposit) * 100
+        : periodWithdrawCount > 0
+          ? 100
+          : 0;
+    const periodAvgDeposit = periodDepositCount > 0 ? periodDeposit / periodDepositCount : 0;
+    const periodDailyDeposits = Array.from(periodDailyMap.values()).sort((a, b) =>
+      b.dateIso.localeCompare(a.dateIso)
+    );
+    const periodActiveDays = periodDailyDeposits.length;
+    const periodSerialDays = periodDailyDeposits.filter(
+      (d) => d.count >= config.serialMinDailyCount
+    ).length;
+    const periodIsSerial = periodSerialDays > 0;
+    let periodMaxDailyDepositSum = 0;
+    let periodMaxDailyDepositCount = 0;
+    let periodMaxDailyDepositDate = '';
+    for (const d of periodDailyDeposits) {
+      if (d.total > periodMaxDailyDepositSum) {
+        periodMaxDailyDepositSum = d.total;
+        periodMaxDailyDepositDate = d.dateIso;
+      }
+      if (d.count > periodMaxDailyDepositCount) periodMaxDailyDepositCount = d.count;
+    }
+    const periodDaysSinceLastDeposit = periodLastDep
+      ? diffDaysIso(periodLastDep.dateIso, safeEnd)
+      : null;
+
+    // Trend analysis (compares recent pace vs older Life pace in plain Turkish)
+    let trend: GwLifeTrend = 'steady';
+    let trendNote = 'Düzenli devam ediyor.';
+    if (!isActiveInPeriod) {
+      trend = 'dormant';
+      trendNote =
+        lifeDaysSinceLastDeposit !== null
+          ? `Seçili tarihlerde yok. En son ${lifeDaysSinceLastDeposit} gün önce yatırmış.`
+          : 'Seçili tarihlerde işlem yok.';
+    } else if (lifeTenureDays <= Math.max(rangeSpanDays + 7, 35) && monthly.length <= 2) {
+      trend = 'new';
+      trendNote = 'Yeni oyuncu (geçmişi kısa).';
+    } else {
+      const gapBeforePeriod =
+        lifeFirstDep && periodLastDep
+          ? diffDaysIso(lifeFirstDep.dateIso, safeStart)
+          : 0;
+      const prevTxs = txs.filter((t) => t.type === 'Deposit' && t.dateIso < safeStart);
+      const lastBeforePeriod = prevTxs.length > 0 ? prevTxs[prevTxs.length - 1] : null;
+      const preGap = lastBeforePeriod ? diffDaysIso(lastBeforePeriod.dateIso, safeStart) : 0;
+
+      const comebackGapThreshold = Math.min(90, Math.max(45, Math.round((lifeAvgGapDays ?? 0) * 1.5)));
+      if (lastBeforePeriod && preGap >= comebackGapThreshold && periodDepositCount > 0) {
+        trend = 'comeback';
+        trendNote = `${preGap} gün ara verdikten sonra geri dönmüş.`;
+      } else if (gapBeforePeriod > 0 && prevTxs.length > 0) {
+        const prevTotal = prevTxs.reduce((s, t) => s + t.amount, 0);
+        const prevDailyPace = prevTotal / Math.max(1, gapBeforePeriod);
+        const curDailyPace = periodDeposit / Math.max(1, rangeSpanDays);
+        if (prevDailyPace > 0 && curDailyPace >= prevDailyPace * 1.35) {
+          trend = 'rising';
+          trendNote = 'Eskiye göre daha fazla yatırım yapıyor.';
+        } else if (prevDailyPace > 0 && curDailyPace <= prevDailyPace * 0.6) {
+          trend = 'falling';
+          trendNote = 'Eskiye göre yatırımı düşmüş (ilgi gerekiyor).';
+        } else {
+          trend = 'steady';
+          trendNote = 'Eski hızında devam ediyor.';
+        }
+      }
+    }
+
+    // Behavior style classification (plain Turkish)
+    let behaviorStyle: GwBehaviorStyle = 'regular_steady';
+    let behaviorLabel = 'Düzenli Oyuncu';
+    if (lifeDepositCount === 1) {
+      behaviorStyle = 'one_timer';
+      behaviorLabel = 'Tek Seferlik';
+    } else if (lifeSerialDays >= 3 || (lifeActiveDays > 0 && lifeSerialDays / lifeActiveDays >= 0.4)) {
+      behaviorStyle = 'serial_heavy';
+      behaviorLabel = 'Seri Oyuncu';
+    } else if (lifeAvgDeposit >= 5000 && lifeActiveDays >= 2) {
+      behaviorStyle = 'big_ticket';
+      behaviorLabel = 'Yüksek Tutarlı';
+    } else if (lifeActiveDays <= 3 && lifeTenureDays >= 30) {
+      behaviorStyle = 'rare_visitor';
+      behaviorLabel = 'Seyrek Gelen';
+    }
+
+    // Segments
+    const segments: GwLifeSegment[] = [];
+    if (!isActiveInPeriod) {
+      if (lifeNetLoss >= config.vipLossThreshold) segments.push('inactive_high_life');
+    } else {
+      if (periodLastTx?.type === 'Withdraw') segments.push('period_last_wd');
+      if (withdrewAfterPeriodEnd) segments.push('after_period_wd');
+      if (lifeNetLoss <= 0) segments.push('life_winner');
+      if (periodNetLoss <= 0) segments.push('period_winner');
+      if (
+        periodDeposit > 0 &&
+        periodWithdrawRatioPct >= config.maxWithdrawRatioPct &&
+        periodNetLoss > 0
+      ) {
+        segments.push('high_wd_ratio');
+      }
+      if (periodDepositCount === 1 && periodWithdrawCount >= 1) segments.push('single_dep_wd');
+      if (periodDepositCount === 1 && periodWithdrawCount === 0) segments.push('single_dep_no_wd');
+      if (periodIsSerial) segments.push('serial_period');
+      if (lifeNetLoss >= config.lifeMidLossThreshold) segments.push('life_vip_loss');
+      if (trend === 'falling' && lifeActiveDays >= 5) segments.push('falling_regular');
+      if (trend === 'comeback') segments.push('comeback_player');
+    }
+
+    // --- Hard Safety Gates (combining Period + Life!) ---
+    let blockReason: string | null = null;
+    if (!isActiveInPeriod) {
+      blockReason = 'Seçili tarih aralığında işlemi yok.';
+    } else if (lastTx.type === 'Withdraw') {
+      blockReason = withdrewAfterPeriodEnd
+        ? 'Seçili dönemden sonra çekim yapmış (son işlemi çekim).'
+        : 'Son işlemi çekim olduğu için bonus önerilmez.';
+    } else if (periodDepositCount === 0) {
+      blockReason = 'Seçili tarihlerde yatırımı yok.';
+    } else if (periodNetLoss <= 0) {
+      blockReason = 'Seçili dönemde zararda değil (kârda veya başa baş).';
+    } else if (config.blockIfLifeProfitable && lifeNetLoss <= 0) {
+      blockReason = `Bu dönemde ${formatGwAmount(periodNetLoss)} TL kaybetmiş ama toplamda (Life) +${formatGwAmount(Math.abs(lifeNetLoss))} TL kârda olduğu için önerilmedi.`;
+    } else if (periodDepositCount === 1 && periodWithdrawCount >= 1) {
+      blockReason = 'Seçili dönemde tek yatırım yapıp çekim yapmış.';
+    } else if (periodWithdrawRatioPct >= config.maxWithdrawRatioPct) {
+      blockReason = `Seçili dönemde yatırdığının %${Math.round(periodWithdrawRatioPct)}'ini çekmiş (sınır %${config.maxWithdrawRatioPct}).`;
+    } else if (lifeDeposit > 0 && lifeWithdrawRatioPct >= config.maxLifeWithdrawRatioPct) {
+      blockReason = `Toplamda (Life) yatırdığının %${Math.round(lifeWithdrawRatioPct)}'ini çekmiş (sınır %${config.maxLifeWithdrawRatioPct}).`;
+    } else if (periodNetLoss < config.minLossThreshold) {
+      blockReason = `Seçili dönem kaybı düşük (${formatGwAmount(periodNetLoss)} TL, en az ${formatGwAmount(config.minLossThreshold)} TL olmalı).`;
+    } else if (periodDepositCount === 1 && periodWithdrawCount === 0 && !config.allowSingleDepNoWd) {
+      blockReason = 'Tek yatırımlı oyuncular ayarlardan kapalı.';
+    }
+
+    // --- Conservative Life-Aware Calculation ---
+    const reasons: string[] = [];
+    let recommendedBonus = 0;
+    let maxCashout = 0;
+    let tier: GwLifePlayerAnalysis['tier'] = 'blocked';
+    let priorityScore = 0;
+
+    if (!blockReason) {
+      let calc = periodNetLoss * (config.baseLossRatePct / 100);
+      reasons.push(
+        `Seçili dönem kaybı ${formatGwAmount(periodNetLoss)} TL, %${config.baseLossRatePct}'i = ${formatGwAmount(calc)} TL.`
+      );
+
+      // Life value boost (only for genuinely net-losing long-term players!)
+      if (lifeNetLoss >= config.lifeHighLossThreshold && config.lifeHighBoostPct > 0) {
+        calc *= 1 + config.lifeHighBoostPct / 100;
+        reasons.push(
+          `Toplamda (Life) ${formatGwAmount(lifeNetLoss)} TL kayıplı olduğu için +%${config.lifeHighBoostPct} eklendi.`
+        );
+      } else if (lifeNetLoss >= config.lifeMidLossThreshold && config.lifeMidBoostPct > 0) {
+        calc *= 1 + config.lifeMidBoostPct / 100;
+        reasons.push(
+          `Toplamda (Life) ${formatGwAmount(lifeNetLoss)} TL kayıplı olduğu için +%${config.lifeMidBoostPct} eklendi.`
+        );
+      } else if (lifeNetLoss > 0) {
+        reasons.push(`Toplam (Life) kaybı: ${formatGwAmount(lifeNetLoss)} TL.`);
+      }
+
+      if (periodIsSerial && config.serialBoostPct > 0) {
+        calc *= 1 + config.serialBoostPct / 100;
+        reasons.push(
+          `Aynı gün birden fazla yatırım yaptığı için +%${config.serialBoostPct} eklendi (${periodSerialDays} gün, en çok ${periodMaxDailyDepositCount} kez / ${formatGwAmount(periodMaxDailyDepositSum)} TL).`
+        );
+      }
+
+      const isDormantPeriod =
+        periodDaysSinceLastDeposit !== null &&
+        periodDaysSinceLastDeposit >= config.dormantDaysThreshold;
+      if (isDormantPeriod && config.dormantBoostPct > 0 && periodDaysSinceLastDeposit !== null) {
+        calc *= 1 + config.dormantBoostPct / 100;
+        reasons.push(
+          `Dönem sonuna göre ${periodDaysSinceLastDeposit} gündür yatırmıyor, geri döndürmek için +%${config.dormantBoostPct} eklendi.`
+        );
+      }
+
+      // Session capacity cap (serial daily vs single deposit)
+      let cap = periodMaxSingleDeposit * (config.singleDepositCapPct / 100);
+      if (periodIsSerial) {
+        cap = periodMaxDailyDepositSum * (config.serialDailyCapPct / 100);
+        if (calc > cap) {
+          calc = cap;
+          reasons.push(
+            `Aynı gün en çok ${formatGwAmount(periodMaxDailyDepositSum)} TL yatırmış; en fazla %${config.serialDailyCapPct}'i (${formatGwAmount(cap)} TL) verildi.`
+          );
+        }
+      } else if (periodDepositCount === 1 && periodWithdrawCount === 0) {
+        cap = periodMaxSingleDeposit * (config.singleDepNoWdCapPct / 100);
+        if (calc > cap) {
+          calc = cap;
+          reasons.push(
+            `Tek seferde ${formatGwAmount(periodMaxSingleDeposit)} TL yatırmış; en fazla %${config.singleDepNoWdCapPct}'i (${formatGwAmount(cap)} TL) verildi.`
+          );
+        }
+      } else if (calc > cap) {
+        calc = cap;
+        reasons.push(
+          `En yüksek tek yatırımı ${formatGwAmount(periodMaxSingleDeposit)} TL; en fazla %${config.singleDepositCapPct}'i (${formatGwAmount(cap)} TL) verildi.`
+        );
+      }
+
+      if (calc > config.maxBonus) {
+        calc = config.maxBonus;
+        reasons.push(`En yüksek bonus sınırı ${formatGwAmount(config.maxBonus)} TL olduğu için bu tutarda bırakıldı.`);
+      }
+
+      const rounded = roundDownToStep(calc, config.roundStep);
+      if (rounded < config.minBonus) {
+        blockReason = `Çıkan tutar çok düşük (${formatGwAmount(rounded)} TL, en az ${formatGwAmount(config.minBonus)} TL olmalı).`;
+        tier = 'review';
+        reasons.push(blockReason);
+      } else {
+        recommendedBonus = rounded;
+        maxCashout = recommendedBonus * config.cashoutMultiplier;
+        reasons.push(
+          `${formatGwAmount(recommendedBonus)} TL verilirse en fazla ${formatGwAmount(maxCashout)} TL çekebilir (${config.cashoutMultiplier} kat kuralı).`
+        );
+
+        // Priority Score (0-100): combines Period Loss + Life Loss + Habits + Urgency
+        const periodLossPts = clamp((Math.log10(Math.max(100, periodNetLoss)) - 2) / 3.5, 0, 1) * 30;
+        const lifeLossPts =
+          lifeNetLoss > 0
+            ? clamp((Math.log10(Math.max(100, lifeNetLoss)) - 2.5) / 3.5, 0, 1) * 25
+            : 0;
+        const habitPts = Math.min(20, (periodIsSerial ? 10 : 0) + Math.min(10, Math.round(lifeActiveDays / 3)));
+        const urgencyPts =
+          trend === 'falling'
+            ? 15
+            : trend === 'comeback'
+              ? 13
+              : isDormantPeriod
+                ? 12
+                : 6;
+        const severityPts = clamp(1 - lifeWithdrawRatioPct / 100, 0, 1) * 10;
+        priorityScore = Math.round(
+          clamp(periodLossPts + lifeLossPts + habitPts + urgencyPts + severityPts, 1, 100)
+        );
+
+        if (
+          priorityScore >= 68 ||
+          lifeNetLoss >= config.lifeMidLossThreshold ||
+          trend === 'falling'
+        ) {
+          tier = 'high';
+        } else if (priorityScore >= 42 || periodIsSerial) {
+          tier = 'recommended';
+        } else {
+          tier = 'review';
+        }
+      }
+    } else {
+      reasons.push(blockReason);
+    }
+
+    players.push({
+      userKey,
+      loginName,
+      email,
+      primaryAgent,
+      lifeDeposit,
+      lifeWithdraw,
+      lifeNetLoss,
+      lifeWithdrawRatioPct,
+      lifeDepositCount,
+      lifeWithdrawCount,
+      lifeActiveDays,
+      lifeSerialDays,
+      lifeAvgDeposit,
+      lifeMaxSingleDeposit,
+      lifeMaxDailyDepositSum,
+      lifeMaxDailyDepositCount,
+      lifeFirstDepositDate: lifeFirstDep?.dateTimeLabel ?? null,
+      lifeFirstDepositIso: lifeFirstDep?.dateIso ?? null,
+      lifeLastDepositDate: lifeLastDep?.dateTimeLabel ?? null,
+      lifeLastDepositIso: lifeLastDep?.dateIso ?? null,
+      lifeLastWithdrawDate: lifeLastWd?.dateTimeLabel ?? null,
+      lifeLastTxType: lastTx.type,
+      lifeLastTxDate: lastTx.dateTimeLabel,
+      lifeLastTxIso: lastTx.dateIso,
+      lifeDaysSinceLastDeposit,
+      lifeAvgGapDays,
+      lifeLongestGapDays,
+      lifePeakHourWindow,
+      lifePeakWeekday,
+      lifeTenureDays,
+      monthly,
+      isActiveInPeriod,
+      periodDeposit,
+      periodWithdraw,
+      periodNetLoss,
+      periodWithdrawRatioPct,
+      periodDepositCount,
+      periodWithdrawCount,
+      periodActiveDays,
+      periodSerialDays,
+      periodIsSerial,
+      periodAvgDeposit,
+      periodMaxSingleDeposit,
+      periodMaxDailyDepositSum,
+      periodMaxDailyDepositCount,
+      periodMaxDailyDepositDate,
+      periodLastTxType: periodLastTx?.type ?? null,
+      periodLastTxDate: periodLastTx?.dateTimeLabel ?? null,
+      periodDaysSinceLastDeposit,
+      periodDailyDeposits,
+      withdrewAfterPeriodEnd,
+      trend,
+      trendNote,
+      behaviorStyle,
+      behaviorLabel,
+      segments,
+      tier,
+      blockReason,
+      recommendedBonus,
+      maxCashout,
+      priorityScore,
+      reasons,
+    });
+  }
+
+  players.sort((a, b) => {
+    if (a.isActiveInPeriod !== b.isActiveInPeriod) return a.isActiveInPeriod ? -1 : 1;
+    if (a.priorityScore !== b.priorityScore) return b.priorityScore - a.priorityScore;
+    return b.lifeNetLoss - a.lifeNetLoss;
+  });
+
+  const activePlayers = players.filter((p) => p.isActiveInPeriod);
+  const inactivePlayers = players.filter((p) => !p.isActiveInPeriod);
+  const eligible = activePlayers.filter((p) => p.recommendedBonus > 0);
+
+  return {
+    summary: {
+      dataStartIso: prepared.dataStartIso,
+      dataEndIso: prepared.dataEndIso,
+      dataStartLabel: prepared.dataStartIso ? formatIsoToTrDate(prepared.dataStartIso) : '-',
+      dataEndLabel: prepared.dataEndIso ? formatIsoToTrDate(prepared.dataEndIso) : '-',
+      dataSpanDays: prepared.dataSpanDays,
+      rangeStartIso: safeStart,
+      rangeEndIso: safeEnd,
+      rangeStartLabel: safeStart ? formatIsoToTrDate(safeStart) : '-',
+      rangeEndLabel: safeEnd ? formatIsoToTrDate(safeEnd) : '-',
+      rangeSpanDays,
+      totalRows: prepared.totalRows,
+      totalDepositRows: prepared.totalDepositRows,
+      totalWithdrawRows: prepared.totalWithdrawRows,
+      fixedHour24Count: prepared.fixedHour24Count,
+      duplicateRowsRemoved: prepared.duplicateRowsRemoved,
+      uniqueUsersTotal: players.length,
+      activeInPeriodCount: activePlayers.length,
+      inactiveInPeriodCount: inactivePlayers.length,
+      eligibleCount: eligible.length,
+      highPriorityCount: eligible.filter((p) => p.tier === 'high').length,
+      blockedPeriodLastWdCount: activePlayers.filter((p) => p.lifeLastTxType === 'Withdraw').length,
+      blockedLifeWinnerCount: activePlayers.filter((p) => p.periodNetLoss > 0 && p.lifeNetLoss <= 0).length,
+      fallingRegularCount: activePlayers.filter((p) => p.trend === 'falling' && p.lifeActiveDays >= 5).length,
+      comebackCount: activePlayers.filter((p) => p.trend === 'comeback').length,
+      inactiveHighLifeCount: inactivePlayers.filter((p) => p.lifeNetLoss >= config.vipLossThreshold).length,
+      periodDepositTotal,
+      periodWithdrawTotal,
+      periodNetLossTotal: periodDepositTotal - periodWithdrawTotal,
+      lifeDepositTotal,
+      lifeWithdrawTotal,
+      lifeNetLossTotal: lifeDepositTotal - lifeWithdrawTotal,
+      totalRecommendedBonus: eligible.reduce((s, p) => s + p.recommendedBonus, 0),
+      totalMaxCashoutExposure: eligible.reduce((s, p) => s + p.maxCashout, 0),
+      agents: Array.from(agentSet).sort((a, b) => {
+        if (a === 'Atanmamış') return 1;
+        if (b === 'Atanmamış') return -1;
+        return a.localeCompare(b, 'tr-TR');
+      }),
+    },
+    players,
+  };
+}
+
+export const LIFE_SEGMENT_LABELS: Record<GwLifeSegment, string> = {
+  period_last_wd: 'Son İşlem Çekim',
+  after_period_wd: 'Dönem Sonrası Çekti',
+  life_winner: "Life'da Kârda",
+  period_winner: 'Dönemde Kârda',
+  high_wd_ratio: 'Çoğunu Çekmiş',
+  single_dep_wd: 'Tek Yat. · Çekti',
+  single_dep_no_wd: 'Tek Yat. · Çekmedi',
+  serial_period: 'Seri Yatırımcı',
+  life_vip_loss: 'Life Yüksek Kayıp',
+  falling_regular: 'Yatırımı Düşüyor',
+  comeback_player: 'Geri Döndü',
+  inactive_high_life: 'Dönem Dışı · Yüksek Life',
+};
+
+export const TREND_LABELS: Record<GwLifeTrend, string> = {
+  new: 'Yeni Oyuncu',
+  rising: 'Yükseliyor',
+  steady: 'Sabit',
+  falling: 'Düşüyor',
+  comeback: 'Geri Döndü',
+  dormant: 'Dönem Dışı',
+};
+
+function formatAtHandle(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return '';
+  return clean.startsWith('@') ? clean : `@${clean}`;
+}
+
+/**
+ * 3-column .xlsx export: oyuncu (NO @) | GW Miktarı | @temsilci
+ */
+export function downloadGwLifeRecommendedXlsx(
+  players: GwLifePlayerAnalysis[],
+  filename: string
+): void {
+  const eligible = players
+    .filter((p) => p.recommendedBonus > 0)
+    .sort((a, b) => b.recommendedBonus - a.recommendedBonus || b.priorityScore - a.priorityScore);
+
+  const rows: Array<[string, string | number, string]> = [
+    ['Oyuncu', 'GW Miktarı', 'Temsilci'],
+  ];
+  for (const p of eligible) {
+    rows.push([
+      p.loginName.trim(),
+      p.recommendedBonus,
+      p.primaryAgent === 'Atanmamış' ? 'Temsilcisiz' : formatAtHandle(p.primaryAgent),
+    ]);
+  }
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{ wch: 28 }, { wch: 14 }, { wch: 24 }];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'GW Önerilenler');
+  XLSX.writeFile(wb, filename);
+}
+
+function escapeCsvCell(value: string | number): string {
+  const s = String(value);
+  if (s.includes(';') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function buildGwLifeCsv(players: GwLifePlayerAnalysis[]): string {
+  const headers = [
+    'Oyuncu',
+    'E-posta',
+    'Temsilci',
+    'Önerilen GW (TL)',
+    'Maks Çekim (3x TL)',
+    'Öncelik Skoru',
+    'Dönem Aktif mi',
+    'Dönem Yatırım (TL)',
+    'Dönem YT Adet',
+    'Dönem Çekim (TL)',
+    'Dönem WD Adet',
+    'Dönem Net Kayıp (TL)',
+    'Life Yatırım (TL)',
+    'Life YT Adet',
+    'Life Çekim (TL)',
+    'Life WD Adet',
+    'Life Net Kayıp (TL)',
+    'Life Çekim Oranı (%)',
+    'Yatırım Alışkanlığı',
+    'Durum / Trend',
+    'En Çok Yatırdığı Saat',
+    'En Çok Yatırdığı Gün',
+    'En Uzun Ara (Gün)',
+    'Son İşlem Tipi',
+    'Son İşlem Tarihi',
+    'Not / Neden',
+  ];
+  const lines = [headers.map(escapeCsvCell).join(';')];
+  for (const p of players) {
+    lines.push(
+      [
+        p.loginName,
+        p.email,
+        p.primaryAgent,
+        p.recommendedBonus,
+        p.maxCashout,
+        p.priorityScore,
+        p.isActiveInPeriod ? 'Evet' : 'Hayır',
+        Math.round(p.periodDeposit),
+        p.periodDepositCount,
+        Math.round(p.periodWithdraw),
+        p.periodWithdrawCount,
+        Math.round(p.periodNetLoss),
+        Math.round(p.lifeDeposit),
+        p.lifeDepositCount,
+        Math.round(p.lifeWithdraw),
+        p.lifeWithdrawCount,
+        Math.round(p.lifeNetLoss),
+        Math.round(p.lifeWithdrawRatioPct),
+        p.behaviorLabel,
+        TREND_LABELS[p.trend],
+        p.lifePeakHourWindow,
+        p.lifePeakWeekday,
+        p.lifeLongestGapDays ?? '',
+        p.lifeLastTxType === 'Withdraw' ? 'Çekim' : 'Yatırım',
+        p.lifeLastTxDate,
+        p.reasons.join(' | '),
+      ]
+        .map(escapeCsvCell)
+        .join(';')
+    );
+  }
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+export function buildGwLifeSlackReport(
+  players: GwLifePlayerAnalysis[],
+  summary: GwLifeSummary,
+  cashoutMultiplier: number
+): string {
+  const eligible = players.filter((p) => p.recommendedBonus > 0);
+  const totalBonus = eligible.reduce((s, p) => s + p.recommendedBonus, 0);
+  const totalMax = eligible.reduce((s, p) => s + p.maxCashout, 0);
+
+  const lines: string[] = [
+    `🎁 *ŞANS BONUSU (GW) — LIFE ANALİZ LİSTESİ*`,
+    `📅 Seçili Dönem: *${summary.rangeStartLabel} – ${summary.rangeEndLabel}* (Life: ${summary.dataStartLabel} – ${summary.dataEndLabel})`,
+    `👥 Uygun Oyuncu: *${eligible.length}*  |  💰 Toplam GW: *${formatGwAmount(totalBonus)} TL*  |  🎯 ${cashoutMultiplier}x Maks: *${formatGwAmount(totalMax)} TL*`,
+    '',
+  ];
+  if (eligible.length === 0) {
+    lines.push('Seçili filtrede GW önerilen oyuncu yok.');
+    return lines.join('\n');
+  }
+
+  const byRep = new Map<string, GwLifePlayerAnalysis[]>();
+  for (const p of eligible) {
+    const rep = p.primaryAgent || 'Atanmamış';
+    const arr = byRep.get(rep);
+    if (arr) arr.push(p);
+    else byRep.set(rep, [p]);
+  }
+  const sortedReps = Array.from(byRep.entries()).sort(([a], [b]) => {
+    if (a === 'Atanmamış') return 1;
+    if (b === 'Atanmamış') return -1;
+    return a.localeCompare(b, 'tr-TR');
+  });
+  for (const [rep, list] of sortedReps) {
+    const repSum = list.reduce((s, p) => s + p.recommendedBonus, 0);
+    lines.push('━━━━━━━━━━━━━━━━━━━━');
+    lines.push(
+      `👤 *${rep === 'Atanmamış' ? 'Temsilcisi Olmayanlar' : '@' + rep}* (${list.length} kişi · ${formatGwAmount(repSum)} TL)`
+    );
+    for (const p of list) {
+      lines.push(
+        `• *${p.loginName}* — GW: *${formatGwAmount(p.recommendedBonus)} TL* (${cashoutMultiplier}x: ${formatGwAmount(p.maxCashout)} TL) · Dönem: ${formatGwAmount(p.periodNetLoss)} TL · Life: ${formatGwAmount(p.lifeNetLoss)} TL`
+      );
+    }
+    lines.push('');
+  }
+  return lines.join('\n').trim();
+}

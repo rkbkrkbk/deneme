@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowDownLeft,
   ArrowUpRight,
   Calendar,
@@ -18,6 +19,7 @@ import {
 import { BonusCalculator } from './components/BonusCalculator';
 import { GhostPlayersAuto } from './components/GhostPlayersAuto';
 import { GwBonusAnalyzer } from './components/GwBonusAnalyzer';
+import { GwLifeAnalyzer } from './components/GwLifeAnalyzer';
 import {
   clearSessionUnlock,
   isSessionUnlocked,
@@ -101,7 +103,9 @@ function formatHeaderDate(isoDate: string): string {
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUnlocked, setIsUnlocked] = useState<boolean>(() => isSessionUnlocked());
-  const [activeTab, setActiveTab] = useState<'report' | 'bonus' | 'risk' | 'ghosts' | 'gw'>('report');
+  const [activeTab, setActiveTab] = useState<
+    'report' | 'bonus' | 'risk' | 'ghosts' | 'gw' | 'gw_life'
+  >('report');
   const [settings, setSettings] = useState<ReportSettings>(loadSettings);
   const [isoDate, setIsoDate] = useState<string>(getTodayIso);
   const [parsedFile, setParsedFile] = useState<ParsedFileResult | null>(null);
@@ -298,6 +302,22 @@ export default function App() {
             />
             <span>Şans Bonusu (GW)</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('gw_life')}
+            className={`flex items-center gap-3 px-4 lg:px-6 py-2.5 text-[13px] font-medium rounded-lg lg:rounded-none text-left transition-colors whitespace-nowrap ${
+              activeTab === 'gw_life'
+                ? 'bg-[#2b2b40]/60 text-white'
+                : 'text-[#9899ac] hover:bg-[#2b2b40]/35 hover:text-white'
+            }`}
+          >
+            <Activity
+              className={`w-4 h-4 shrink-0 ${
+                activeTab === 'gw_life' ? 'text-[#c3a3ff]' : 'text-[#6c7293]'
+              }`}
+            />
+            <span>GW Life (Test)</span>
+          </button>
         </nav>
 
         <div className="hidden lg:block mt-auto px-4 py-4 border-t border-[#2b2b40]">
@@ -325,7 +345,9 @@ export default function App() {
                   ? 'Çekip Gelmeyenler'
                   : activeTab === 'gw'
                     ? 'Şans Bonusu (GW)'
-                    : 'Risk Analizi'}
+                    : activeTab === 'gw_life'
+                      ? 'GW Life Analiz (Test)'
+                      : 'Risk Analizi'}
           </h1>
 
           {activeTab === 'report' && (
@@ -346,6 +368,8 @@ export default function App() {
             <GhostPlayersAuto />
           ) : activeTab === 'gw' ? (
             <GwBonusAnalyzer />
+          ) : activeTab === 'gw_life' ? (
+            <GwLifeAnalyzer />
           ) : activeTab === 'risk' ? (
             <RiskAnalysis />
           ) : (

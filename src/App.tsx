@@ -302,25 +302,28 @@ export default function App() {
             />
             <span>Şans Bonusu (GW)</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('gw_life')}
-            className={`flex items-center gap-3 px-4 lg:px-6 py-2.5 text-[13px] font-medium rounded-lg lg:rounded-none text-left transition-colors whitespace-nowrap ${
-              activeTab === 'gw_life'
-                ? 'bg-[#2b2b40]/60 text-white'
-                : 'text-[#9899ac] hover:bg-[#2b2b40]/35 hover:text-white'
-            }`}
-          >
-            <Activity
-              className={`w-4 h-4 shrink-0 ${
-                activeTab === 'gw_life' ? 'text-[#c3a3ff]' : 'text-[#6c7293]'
-              }`}
-            />
-            <span>GW Life (Test)</span>
-          </button>
         </nav>
 
-        <div className="hidden lg:block mt-auto px-4 py-4 border-t border-[#2b2b40]">
+        <div className="hidden lg:block mt-auto px-4 pb-3">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('gw_life');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border border-dashed text-xs font-medium transition-opacity whitespace-nowrap ${
+              activeTab === 'gw_life'
+                ? 'border-[#8950fc]/55 text-[#c3a3ff] bg-[#8950fc]/10 opacity-90'
+                : 'border-[#3a3a54] text-[#8e90a6] hover:text-[#c3a3ff] hover:border-[#8950fc]/45 opacity-45 hover:opacity-90'
+            }`}
+            title="Geliştirme aşamasındaki test modülü"
+          >
+            <Activity className="w-3.5 h-3.5 shrink-0" />
+            <span>GW Life (Test)</span>
+          </button>
+        </div>
+
+        <div className="hidden lg:block px-4 py-4 border-t border-[#2b2b40]">
           <button
             type="button"
             onClick={handleLockApp}
@@ -638,16 +641,34 @@ export default function App() {
         </main>
 
         {/* Minimal Dark Footer Bar */}
-        <footer className="bg-[#1e1e2d] border-t border-[#2b2b40] px-5 sm:px-8 py-3.5 flex items-center justify-between gap-3 text-xs text-[#6c7293]">
+        <footer className="bg-[#1e1e2d] border-t border-[#2b2b40] px-5 sm:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#6c7293]">
           <span>{new Date().getFullYear()} © Risk Araçları</span>
-          <button
-            type="button"
-            onClick={handleLockApp}
-            className="lg:hidden inline-flex items-center gap-1.5 text-[#ff8795] font-medium whitespace-nowrap"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Kilitle
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('gw_life');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-dashed text-[11px] font-medium transition-opacity whitespace-nowrap ${
+                activeTab === 'gw_life'
+                  ? 'border-[#8950fc]/55 text-[#c3a3ff] bg-[#8950fc]/10 opacity-90'
+                  : 'border-[#3a3a54] text-[#8e90a6] hover:text-[#c3a3ff] hover:border-[#8950fc]/45 opacity-45 hover:opacity-90'
+              }`}
+              title="Geliştirme aşamasındaki test modülü"
+            >
+              <Activity className="w-3 h-3 shrink-0" />
+              <span>GW Life (Test)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLockApp}
+              className="lg:hidden inline-flex items-center gap-1.5 text-[#ff8795] font-medium whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Kilitle
+            </button>
+          </div>
         </footer>
       </div>
     </div>

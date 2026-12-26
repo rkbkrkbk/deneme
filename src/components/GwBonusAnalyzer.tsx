@@ -41,7 +41,7 @@ import {
 } from '../lib/gwAnalyzer';
 import { foldAscii } from '../lib/ghostParser';
 
-const STORAGE_KEY = 'gw_analyzer_config_v2';
+const STORAGE_KEY = 'gw_analyzer_config_v3';
 
 type SegmentFilter =
   | 'all'

@@ -133,6 +133,7 @@ export interface GwLifePlayerAnalysis {
   lifeLongestGapDays: number | null;
   lifeLongestGapFromIso: string | null;
   lifeLongestGapToIso: string | null;
+  longestGapOngoing: boolean;
   gap15PlusCount: number;
   gap30PlusCount: number;
   gapLabel: string;
@@ -171,6 +172,7 @@ export interface GwLifePlayerAnalysis {
   // Behavioral insights (factual plain Turkish)
   trend: GwLifeTrend;
   trendNote: string;
+  consistencyNote: string;
   paceChangePct: number | null;
   behaviorStyle: GwBehaviorStyle;
   behaviorLabel: string;
@@ -193,6 +195,29 @@ export interface GwLifeSummary {
   dataStartLabel: string;
   dataEndLabel: string;
   dataSpanDays: number;
+  rawStartIso: string;
+  rawEndIso: string;
+  depositStartIso: string;
+  depositEndIso: string;
+  depositStartLabel: string;
+  depositEndLabel: string;
+  withdrawStartIso: string;
+  withdrawEndIso: string;
+  withdrawStartLabel: string;
+  withdrawEndLabel: string;
+  overlapStartIso: string;
+  overlapEndIso: string;
+  overlapStartLabel: string;
+  overlapEndLabel: string;
+  coverageMismatchDays: number;
+  hasDepositCutoff: boolean;
+  hasWithdrawCutoff: boolean;
+  cutoffFileNames: string[];
+  wdBeforeDepositStartCount: number;
+  depBeforeWithdrawStartCount: number;
+  usedCommonRange: boolean;
+  falseLifeWinnerRiskCount: number;
+  wdOnlyPlayersCount: number;
   rangeStartIso: string;
   rangeEndIso: string;
   rangeStartLabel: string;
@@ -228,12 +253,29 @@ export interface GwLifePreparedData {
   dataStartIso: string;
   dataEndIso: string;
   dataSpanDays: number;
+  depositStartIso: string;
+  depositEndIso: string;
+  withdrawStartIso: string;
+  withdrawEndIso: string;
+  overlapStartIso: string;
+  overlapEndIso: string;
+  coverageMismatchDays: number;
+  hasDepositCutoff: boolean;
+  hasWithdrawCutoff: boolean;
+  cutoffFileNames: string[];
+  wdBeforeDepositStartCount: number;
+  depBeforeWithdrawStartCount: number;
   totalRows: number;
   totalDepositRows: number;
   totalWithdrawRows: number;
   fixedHour24Count: number;
   duplicateRowsRemoved: number;
   byUser: Map<string, GwTransaction[]>;
+}
+
+export interface GwLifeAnalyzeOptions {
+  /** Restrict Life & Period stats to the overlapping date range covered by both deposits and withdrawals */
+  useCommonRange?: boolean;
 }
 
 export interface GwLifeResult {
@@ -324,9 +366,14 @@ function getHourWindowLabel(hour: number): string {
   return 'Akşam (18:00–24:00)';
 }
 
+function isLikelyExportCutoff(rowCount: number): boolean {
+  return rowCount >= 9995 && rowCount % 1000 === 0;
+}
+
 /**
  * Step 1 (runs once per file upload): merges, deduplicates, sorts chronologically,
- * and groups all transactions by user for instant date-range re-analysis even on 12-month exports.
+ * computes coverage/truncation diagnostics, and groups all transactions by user
+ * for instant date-range re-analysis even on 12-month multi-chunk exports.
  */
 export function prepareGwLifeData(parsedFiles: GwParsedFile[]): GwLifePreparedData {
   const seen = new Set<string>();
@@ -335,10 +382,23 @@ export function prepareGwLifeData(parsedFiles: GwParsedFile[]): GwLifePreparedDa
   let fixedHour24Count = 0;
   let totalDepositRows = 0;
   let totalWithdrawRows = 0;
+  let hasDepositCutoff = false;
+  let hasWithdrawCutoff = false;
+  const cutoffFileNames: string[] = [];
 
   for (const file of parsedFiles) {
     fixedHour24Count += file.meta.fixedHour24Count;
     duplicateRowsRemoved += file.meta.duplicateCount;
+    const hitCap = isLikelyExportCutoff(file.meta.rowCount);
+    if (hitCap) {
+      cutoffFileNames.push(file.meta.fileName);
+      if (file.meta.depositCount > 0 || file.meta.detectedKind === 'deposit' || file.meta.detectedKind === 'mixed') {
+        hasDepositCutoff = true;
+      }
+      if (file.meta.withdrawCount > 0 || file.meta.detectedKind === 'withdraw' || file.meta.detectedKind === 'mixed') {
+        hasWithdrawCutoff = true;
+      }
+    }
     for (const tx of file.transactions) {
       const key = `${tx.type}:${tx.id}`;
       if (tx.id && !tx.id.startsWith('row-')) {
@@ -362,16 +422,51 @@ export function prepareGwLifeData(parsedFiles: GwParsedFile[]): GwLifePreparedDa
     return a.id.localeCompare(b.id);
   });
 
-  const dataStartIso =
-    allTx.length > 0
-      ? allTx.reduce((min, tx) => (tx.dateIso < min ? tx.dateIso : min), allTx[0].dateIso)
-      : '';
-  const dataEndIso =
-    allTx.length > 0
-      ? allTx.reduce((max, tx) => (tx.dateIso > max ? tx.dateIso : max), allTx[0].dateIso)
-      : '';
+  let dataStartIso = '';
+  let dataEndIso = '';
+  let depositStartIso = '';
+  let depositEndIso = '';
+  let withdrawStartIso = '';
+  let withdrawEndIso = '';
+
+  for (const tx of allTx) {
+    if (!dataStartIso || tx.dateIso < dataStartIso) dataStartIso = tx.dateIso;
+    if (!dataEndIso || tx.dateIso > dataEndIso) dataEndIso = tx.dateIso;
+    if (tx.type === 'Deposit') {
+      if (!depositStartIso || tx.dateIso < depositStartIso) depositStartIso = tx.dateIso;
+      if (!depositEndIso || tx.dateIso > depositEndIso) depositEndIso = tx.dateIso;
+    } else {
+      if (!withdrawStartIso || tx.dateIso < withdrawStartIso) withdrawStartIso = tx.dateIso;
+      if (!withdrawEndIso || tx.dateIso > withdrawEndIso) withdrawEndIso = tx.dateIso;
+    }
+  }
+
   const dataSpanDays =
     dataStartIso && dataEndIso ? diffDaysIso(dataStartIso, dataEndIso) + 1 : 0;
+
+  let overlapStartIso = '';
+  let overlapEndIso = '';
+  let coverageMismatchDays = 0;
+  let wdBeforeDepositStartCount = 0;
+  let depBeforeWithdrawStartCount = 0;
+
+  if (depositStartIso && withdrawStartIso) {
+    overlapStartIso = depositStartIso > withdrawStartIso ? depositStartIso : withdrawStartIso;
+    overlapEndIso = depositEndIso < withdrawEndIso ? depositEndIso : withdrawEndIso;
+    if (overlapStartIso > overlapEndIso) {
+      overlapStartIso = '';
+      overlapEndIso = '';
+    }
+    coverageMismatchDays =
+      depositStartIso > withdrawStartIso
+        ? diffDaysIso(withdrawStartIso, depositStartIso)
+        : diffDaysIso(depositStartIso, withdrawStartIso);
+
+    for (const tx of allTx) {
+      if (tx.type === 'Withdraw' && tx.dateIso < depositStartIso) wdBeforeDepositStartCount++;
+      if (tx.type === 'Deposit' && tx.dateIso < withdrawStartIso) depBeforeWithdrawStartCount++;
+    }
+  }
 
   const byUser = new Map<string, GwTransaction[]>();
   for (const tx of allTx) {
@@ -384,6 +479,18 @@ export function prepareGwLifeData(parsedFiles: GwParsedFile[]): GwLifePreparedDa
     dataStartIso,
     dataEndIso,
     dataSpanDays,
+    depositStartIso,
+    depositEndIso,
+    withdrawStartIso,
+    withdrawEndIso,
+    overlapStartIso,
+    overlapEndIso,
+    coverageMismatchDays,
+    hasDepositCutoff,
+    hasWithdrawCutoff,
+    cutoffFileNames,
+    wdBeforeDepositStartCount,
+    depBeforeWithdrawStartCount,
     totalRows: allTx.length,
     totalDepositRows,
     totalWithdrawRows,
@@ -401,10 +508,30 @@ export function analyzeGwLife(
   prepared: GwLifePreparedData,
   rangeStartIso: string,
   rangeEndIso: string,
-  config: GwLifeConfig = DEFAULT_GW_LIFE_CONFIG
+  config: GwLifeConfig = DEFAULT_GW_LIFE_CONFIG,
+  options?: GwLifeAnalyzeOptions
 ): GwLifeResult {
-  const safeStart = rangeStartIso || prepared.dataStartIso;
-  const safeEnd = rangeEndIso || prepared.dataEndIso;
+  const canUseCommonRange =
+    Boolean(prepared.overlapStartIso && prepared.overlapEndIso) &&
+    prepared.overlapStartIso <= prepared.overlapEndIso;
+  const usedCommonRange = Boolean(options?.useCommonRange && canUseCommonRange);
+
+  const effectiveLifeStartIso = usedCommonRange
+    ? prepared.overlapStartIso
+    : prepared.dataStartIso;
+  const effectiveLifeEndIso = usedCommonRange
+    ? prepared.overlapEndIso
+    : prepared.dataEndIso;
+  const effectiveLifeSpanDays =
+    effectiveLifeStartIso && effectiveLifeEndIso
+      ? diffDaysIso(effectiveLifeStartIso, effectiveLifeEndIso) + 1
+      : 0;
+
+  let safeStart = rangeStartIso || effectiveLifeStartIso;
+  let safeEnd = rangeEndIso || effectiveLifeEndIso;
+  if (effectiveLifeStartIso && safeStart < effectiveLifeStartIso) safeStart = effectiveLifeStartIso;
+  if (effectiveLifeEndIso && safeEnd > effectiveLifeEndIso) safeEnd = effectiveLifeEndIso;
+  if (safeEnd < safeStart) safeStart = safeEnd;
   const rangeSpanDays = safeStart && safeEnd ? diffDaysIso(safeStart, safeEnd) + 1 : 0;
 
   const players: GwLifePlayerAnalysis[] = [];
@@ -414,8 +541,22 @@ export function analyzeGwLife(
   let periodWithdrawTotal = 0;
   let lifeDepositTotal = 0;
   let lifeWithdrawTotal = 0;
+  let falseLifeWinnerRiskCount = 0;
+  let effectiveDepositRows = 0;
+  let effectiveWithdrawRows = 0;
 
-  for (const [userKey, txs] of prepared.byUser.entries()) {
+  for (const [userKey, rawTxs] of prepared.byUser.entries()) {
+    const rawWdBeforeDepStartCount = prepared.depositStartIso
+      ? rawTxs.filter((tx) => tx.type === 'Withdraw' && tx.dateIso < prepared.depositStartIso).length
+      : 0;
+
+    const txs = usedCommonRange
+      ? rawTxs.filter(
+          (tx) => tx.dateIso >= effectiveLifeStartIso && tx.dateIso <= effectiveLifeEndIso
+        )
+      : rawTxs;
+    if (txs.length === 0) continue;
+
     const firstTx = txs[0];
     const lastTx = txs[txs.length - 1];
 
@@ -559,6 +700,8 @@ export function analyzeGwLife(
     lifeWithdrawTotal += lifeWithdraw;
     periodDepositTotal += periodDeposit;
     periodWithdrawTotal += periodWithdraw;
+    effectiveDepositRows += lifeDepositCount;
+    effectiveWithdrawRows += lifeWithdrawCount;
 
     const lifeNetLoss = lifeDeposit - lifeWithdraw;
     const lifeWithdrawRatioPct =
@@ -584,6 +727,7 @@ export function analyzeGwLife(
     let lifeLongestGapDays: number | null = null;
     let lifeLongestGapFromIso: string | null = null;
     let lifeLongestGapToIso: string | null = null;
+    let longestGapOngoing = false;
     let gap15PlusCount = 0;
     let gap30PlusCount = 0;
     if (lifeDailyArr.length >= 2) {
@@ -607,18 +751,53 @@ export function analyzeGwLife(
     }
 
     const lifeDaysSinceLastDeposit = lifeLastDep
-      ? diffDaysIso(lifeLastDep.dateIso, prepared.dataEndIso)
+      ? diffDaysIso(lifeLastDep.dateIso, effectiveLifeEndIso)
       : null;
-    const lifeTenureDays = diffDaysIso(firstTx.dateIso, prepared.dataEndIso) + 1;
+    const lifeTenureDays = diffDaysIso(firstTx.dateIso, effectiveLifeEndIso) + 1;
+    const isShortHistory = lifeTenureDays < 45;
 
-    let gapLabel = 'Tek gün';
-    if (lifeDailyArr.length >= 2) {
-      if (gap30PlusCount >= 2) gapLabel = `Sık uzun ara (${gap30PlusCount}× 30+g)`;
-      else if (gap30PlusCount === 1) gapLabel = '1 kez 30+ gün ara';
-      else if (gap15PlusCount >= 2) gapLabel = `Ara sıra boşluk (${gap15PlusCount}× 15+g)`;
-      else if (gap15PlusCount === 1) gapLabel = '1 kez 15+ gün ara';
-      else if (lifeAvgGapDays !== null && lifeAvgGapDays <= 3.5) gapLabel = 'Çok düzenli (ara yok)';
-      else gapLabel = 'Düzenli';
+    // Include trailing silence gap (from last deposit to effective dataset end) so single-deposit
+    // or inactive players who vanished for months are NEVER falsely reported as "ara yok".
+    if (lifeLastDep && lifeDaysSinceLastDeposit !== null && lifeDaysSinceLastDeposit > 0) {
+      if (lifeDaysSinceLastDeposit >= 15) gap15PlusCount++;
+      if (lifeDaysSinceLastDeposit >= 30) gap30PlusCount++;
+      if (lifeLongestGapDays === null || lifeDaysSinceLastDeposit > lifeLongestGapDays) {
+        lifeLongestGapDays = lifeDaysSinceLastDeposit;
+        lifeLongestGapFromIso = lifeLastDep.dateIso;
+        lifeLongestGapToIso = effectiveLifeEndIso;
+        longestGapOngoing = true;
+      }
+    }
+
+    let gapLabel = 'Yatırım yok';
+    if (lifeDailyArr.length === 1) {
+      if (lifeDaysSinceLastDeposit !== null && lifeDaysSinceLastDeposit >= 30) {
+        gapLabel = `Tek yatırım · ${lifeDaysSinceLastDeposit}g pasif`;
+      } else if (lifeDaysSinceLastDeposit !== null && lifeDaysSinceLastDeposit >= 15) {
+        gapLabel = `Tek yatırım · ${lifeDaysSinceLastDeposit}g ara`;
+      } else {
+        gapLabel = 'Tek yatırım (yeni)';
+      }
+    } else if (lifeDailyArr.length >= 2) {
+      if (gap30PlusCount >= 2) {
+        gapLabel = `Sık uzun ara (${gap30PlusCount}× 30+g)`;
+      } else if (gap30PlusCount === 1) {
+        gapLabel = longestGapOngoing
+          ? `Halen ${lifeLongestGapDays}g pasif`
+          : '1 kez 30+ gün ara';
+      } else if (gap15PlusCount >= 2) {
+        gapLabel = `Ara sıra boşluk (${gap15PlusCount}× 15+g)`;
+      } else if (gap15PlusCount === 1) {
+        gapLabel = longestGapOngoing
+          ? `Halen ${lifeLongestGapDays}g ara`
+          : '1 kez 15+ gün ara';
+      } else if (isShortHistory) {
+        gapLabel = `Son ${lifeTenureDays}g düzenli`;
+      } else if (lifeAvgGapDays !== null && lifeAvgGapDays <= 3.5) {
+        gapLabel = 'Çok düzenli (15+g ara yok)';
+      } else {
+        gapLabel = 'Düzenli';
+      }
     }
 
     // Peak hour & weekday
@@ -633,7 +812,7 @@ export function analyzeGwLife(
     const monthly = Array.from(monthMap.values())
       .map((m) => ({ ...m, netLoss: m.deposit - m.withdraw }))
       .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
-    const monthly12 = build12MonthTimeline(prepared.dataEndIso || safeEnd, monthMap);
+    const monthly12 = build12MonthTimeline(effectiveLifeEndIso || safeEnd, monthMap);
     const lifeActiveMonthsCount = monthly.filter((m) => m.depositCount > 0 || m.withdrawCount > 0).length;
     const lifeMonthlyAvgDeposit =
       lifeActiveMonthsCount > 0 ? lifeDeposit / lifeActiveMonthsCount : 0;
@@ -719,10 +898,129 @@ export function analyzeGwLife(
       }
     }
 
+    // Before-vs-Now Consistency Check (distinguishes steady-always, regular-now/gapped-before,
+    // regular-before/stopped-now, and intermittent players!)
+    const olderDaily = lifeDailyArr.filter((d) => d.dateIso < safeStart);
+    const periodDailyAsc = [...periodDailyDeposits].sort((a, b) => a.dateIso.localeCompare(b.dateIso));
+    const afterStartDaily = lifeDailyArr.filter((d) => d.dateIso >= safeStart);
+
+    let olderAvgGapDays: number | null = null;
+    let olderGap15 = 0;
+    let olderGap30 = 0;
+    let olderLongestGap = 0;
+    for (let i = 1; i < olderDaily.length; i++) {
+      const g = diffDaysIso(olderDaily[i - 1].dateIso, olderDaily[i].dateIso);
+      if (g >= 15) olderGap15++;
+      if (g >= 30) olderGap30++;
+      if (g > olderLongestGap) olderLongestGap = g;
+    }
+    if (olderDaily.length >= 2) {
+      let s = 0;
+      for (let i = 1; i < olderDaily.length; i++) {
+        s += diffDaysIso(olderDaily[i - 1].dateIso, olderDaily[i].dateIso);
+      }
+      olderAvgGapDays = s / (olderDaily.length - 1);
+    }
+    // Bridge gap from last deposit before safeStart to first deposit >= safeStart
+    if (olderDaily.length > 0 && afterStartDaily.length > 0) {
+      const bridgeGap = diffDaysIso(
+        olderDaily[olderDaily.length - 1].dateIso,
+        afterStartDaily[0].dateIso
+      );
+      if (bridgeGap >= 15) olderGap15++;
+      if (bridgeGap >= 30) olderGap30++;
+      if (bridgeGap > olderLongestGap) olderLongestGap = bridgeGap;
+    }
+
+    let periodAvgGapDays: number | null = null;
+    if (periodDailyAsc.length >= 2) {
+      let s = 0;
+      for (let i = 1; i < periodDailyAsc.length; i++) {
+        s += diffDaysIso(periodDailyAsc[i - 1].dateIso, periodDailyAsc[i].dateIso);
+      }
+      periodAvgGapDays = s / (periodDailyAsc.length - 1);
+    }
+
+    const trailingGap = lifeDaysSinceLastDeposit ?? 0;
+    const isCurrentlySteady =
+      periodActiveDays >= 2 &&
+      periodAvgGapDays !== null &&
+      periodAvgGapDays <= 7 &&
+      trailingGap < 15;
+    const wasPreviouslySteady =
+      olderDaily.length >= 3 &&
+      olderAvgGapDays !== null &&
+      olderAvgGapDays <= 7 &&
+      olderGap30 === 0;
+    const hadPriorLongGap = olderGap30 >= 1 || olderGap15 >= 1;
+
+    let consistencyNote = '';
+    if (lifeActiveDays === 0) {
+      consistencyNote =
+        !usedCommonRange && prepared.depositStartIso && rawWdBeforeDepStartCount > 0
+          ? `Bu dosyada yatırım kaydı yok (sadece çekim görünüyor; ${formatIsoToTrDate(prepared.depositStartIso)} öncesi yatırımlar eksik olabilir).`
+          : 'Bu dosyada yatırım kaydı yok (sadece çekim görünüyor).';
+    } else if (lifeActiveDays === 1) {
+      consistencyNote =
+        trailingGap >= 15
+          ? `Tek gün yatırım yapmış, ${trailingGap} gündür yeni yatırım yok.`
+          : 'Tek gün yatırım yapmış (henüz yeni).';
+    } else if (gap30PlusCount === 0 && gap15PlusCount === 0 && lifeActiveDays >= 3 && trailingGap < 15) {
+      if (isShortHistory) {
+        consistencyNote = `Son ${lifeTenureDays} gündür düzenli (${lifeActiveDays} farklı gün yatırım; dosya içi geçmişi kısa${
+          prepared.hasDepositCutoff && !usedCommonRange && prepared.depositStartIso
+            ? `, ${formatIsoToTrDate(prepared.depositStartIso)} öncesi yatırım dosyasında yok`
+            : ''
+        }).`;
+      } else if (prepared.hasDepositCutoff && !usedCommonRange && prepared.depositStartIso) {
+        consistencyNote = `Mevcut dosya aralığında düzenli (${formatIsoToTrDate(prepared.depositStartIso)} sonrası 15+ gün ara yok; öncesi eksik olabilir).`;
+      } else if (usedCommonRange && prepared.coverageMismatchDays > 0) {
+        consistencyNote = `Ortak aralıkta düzenli (${formatIsoToTrDate(effectiveLifeStartIso)} sonrası 15+ gün ara yok).`;
+      } else {
+        consistencyNote = 'Baştan beri düzenli (15 gün üzeri ara vermemiş).';
+      }
+    } else if (isCurrentlySteady && hadPriorLongGap) {
+      consistencyNote = `Şimdi düzenli (${periodAvgGapDays!.toFixed(1)} günde bir) ama önceden düzensizdi (önceki en uzun ara: ${olderLongestGap} gün).`;
+    } else if (wasPreviouslySteady && (trailingGap >= 15 || trend === 'falling')) {
+      consistencyNote =
+        trailingGap >= 15
+          ? `Eskiden düzenliydi (${olderAvgGapDays!.toFixed(1)} günde bir), sonradan ara verdi (${trailingGap} gündür pasif).`
+          : `Eskiden düzenliydi (${olderAvgGapDays!.toFixed(1)} günde bir), son dönemde hızı düştü.`;
+    } else if (isCurrentlySteady && lifeActiveDays < 3) {
+      consistencyNote = 'Yeni düzenli başlıyor (henüz geçmişi kısa).';
+    } else if (gap30PlusCount >= 2 || gap15PlusCount >= 2) {
+      consistencyNote = `Kesik kesik oynuyor: farklı dönemlerde ${gap15PlusCount} kez 15+ gün${
+        gap30PlusCount > 0 ? `, ${gap30PlusCount} kez 30+ gün` : ''
+      } ara vermiş.`;
+    } else if (gap30PlusCount === 1) {
+      consistencyNote = longestGapOngoing
+        ? `Sonradan kopmuş: son yatırımdan beri ${lifeLongestGapDays} gündür işlem yok.`
+        : `Önceden ${lifeLongestGapDays} günlük uzun ara vermiş${
+            isActiveInPeriod ? ', sonra tekrar yatırmış.' : '.'
+          }`;
+    } else if (gap15PlusCount === 1) {
+      consistencyNote = longestGapOngoing
+        ? `Son dönemde ${lifeLongestGapDays} gündür ara vermiş.`
+        : `Genelde düzenli ama ${lifeLongestGapDays} günlük 1 ara vermiş.`;
+    } else if (trailingGap >= 15) {
+      consistencyNote = `Son yatırımdan beri ${trailingGap} gündür ara vermiş.`;
+    } else {
+      consistencyNote = `Ortalama ${lifeAvgGapDays !== null ? lifeAvgGapDays.toFixed(1) : '—'} günde bir yatırıyor.`;
+    }
+
+    // Refine steady trend note so it never hides historical gaps or short visible history
+    if (trend === 'steady' && (gap30PlusCount > 0 || gap15PlusCount > 0 || isShortHistory)) {
+      trendNote = consistencyNote;
+    }
+
     // Behavior style classification (plain Turkish, strict serial rule: >=4/day on >=2 days)
+    // Never blindly label WD-only, short-history, or gapped players as "Düzenli Oyuncu"!
     let behaviorStyle: GwBehaviorStyle = 'regular_steady';
     let behaviorLabel = 'Düzenli Oyuncu';
-    if (lifeDepositCount === 1) {
+    if (lifeDepositCount === 0 && lifeWithdrawCount > 0) {
+      behaviorStyle = 'rare_visitor';
+      behaviorLabel = 'Sadece Çekim';
+    } else if (lifeDepositCount === 1 || lifeActiveDays === 1) {
       behaviorStyle = 'one_timer';
       behaviorLabel = 'Tek Seferlik';
     } else if (isSerialPlayer) {
@@ -731,9 +1029,24 @@ export function analyzeGwLife(
     } else if (lifeAvgDeposit >= 5000 && lifeActiveDays >= 2) {
       behaviorStyle = 'big_ticket';
       behaviorLabel = 'Yüksek Tutarlı';
+    } else if (isCurrentlySteady && hadPriorLongGap) {
+      behaviorStyle = 'regular_steady';
+      behaviorLabel = 'Şimdi Düzenli (Önceden Aralı)';
+    } else if (wasPreviouslySteady && (trailingGap >= 15 || trend === 'falling')) {
+      behaviorStyle = 'rare_visitor';
+      behaviorLabel = 'Eskiden Düzenli · Ara Verdi';
+    } else if (gap30PlusCount >= 1 || gap15PlusCount >= 2) {
+      behaviorStyle = 'rare_visitor';
+      behaviorLabel = 'Aralıklı Oyuncu';
+    } else if (gap15PlusCount === 1) {
+      behaviorStyle = 'regular_steady';
+      behaviorLabel = longestGapOngoing ? 'Ara Verdi (15+g)' : 'Genelde Düzenli (1 Ara)';
     } else if (lifeActiveDays <= 3 && lifeTenureDays >= 30) {
       behaviorStyle = 'rare_visitor';
       behaviorLabel = 'Seyrek Gelen';
+    } else if (isShortHistory) {
+      behaviorStyle = 'regular_steady';
+      behaviorLabel = 'Yeni Düzenli';
     }
 
     // Segments
@@ -760,6 +1073,17 @@ export function analyzeGwLife(
       if (trend === 'comeback') segments.push('comeback_player');
     }
 
+    // Track active players whose "Life'da Kârda" risk is impacted by missing deposits before depositStartIso
+    const hasMissingDepositRisk =
+      isActiveInPeriod &&
+      periodNetLoss > 0 &&
+      lifeNetLoss <= 0 &&
+      !usedCommonRange &&
+      rawWdBeforeDepStartCount > 0;
+    if (hasMissingDepositRisk) {
+      falseLifeWinnerRiskCount++;
+    }
+
     // --- Hard Safety Gates (combining Period + Life!) ---
     let blockReason: string | null = null;
     if (!isActiveInPeriod) {
@@ -773,7 +1097,9 @@ export function analyzeGwLife(
     } else if (periodNetLoss <= 0) {
       blockReason = 'Seçili dönemde zararda değil (kârda veya başa baş).';
     } else if (config.blockIfLifeProfitable && lifeNetLoss <= 0) {
-      blockReason = `Bu dönemde ${formatGwAmount(periodNetLoss)} TL kaybetmiş ama toplamda (Life) +${formatGwAmount(Math.abs(lifeNetLoss))} TL kârda olduğu için önerilmedi.`;
+      blockReason = hasMissingDepositRisk
+        ? `Bu dönemde ${formatGwAmount(periodNetLoss)} TL kaybetmiş; mevcut kayıtlarda toplam +${formatGwAmount(Math.abs(lifeNetLoss))} TL kârda görünüyor (Dikkat: ${formatIsoToTrDate(prepared.depositStartIso)} öncesi ${rawWdBeforeDepStartCount} eski çekim var, o dönemin yatırımları dosyada yok).`
+        : `Bu dönemde ${formatGwAmount(periodNetLoss)} TL kaybetmiş ama toplamda (Life) +${formatGwAmount(Math.abs(lifeNetLoss))} TL kârda olduğu için önerilmedi.`;
     } else if (periodDepositCount === 1 && periodWithdrawCount >= 1) {
       blockReason = 'Seçili dönemde tek yatırım yapıp çekim yapmış.';
     } else if (periodWithdrawRatioPct >= config.maxWithdrawRatioPct) {
@@ -925,6 +1251,14 @@ export function analyzeGwLife(
     }
 
     const factualNotes: string[] = [];
+    if (consistencyNote) {
+      factualNotes.push(consistencyNote);
+    }
+    if (!usedCommonRange && prepared.depositStartIso && rawWdBeforeDepStartCount > 0) {
+      factualNotes.push(
+        `Dikkat: Yatırım dosyası ${formatIsoToTrDate(prepared.depositStartIso)} tarihinde başlıyor. Bu oyuncunun o tarihten önce ${rawWdBeforeDepStartCount} çekimi görünüyor; önceki yatırımlar dosyada eksik olabilir.`
+      );
+    }
     if (isSerialPlayer) {
       factualNotes.push(
         `Seri yatırımcı: Life'da ${lifeSerialDays} gün (seçili dönemde ${periodSerialDays} gün) günde ${config.serialMinDailyCount}+ yatırım yapmış. En yoğun gün: ${lifeMaxDailyDepositDate ? formatIsoToTrDate(lifeMaxDailyDepositDate) : '—'} (${lifeMaxDailyDepositCount} kez / ${formatGwAmount(lifeMaxDailyDepositSum)} TL).`
@@ -936,15 +1270,25 @@ export function analyzeGwLife(
     }
     if (lifeLongestGapDays !== null && lifeLongestGapFromIso && lifeLongestGapToIso) {
       factualNotes.push(
-        `En uzun yatırım boşluğu: ${lifeLongestGapDays} gün (${formatIsoToTrDate(lifeLongestGapFromIso)} – ${formatIsoToTrDate(lifeLongestGapToIso)}).`
+        longestGapOngoing && lifeLongestGapDays >= 15
+          ? `Son yatırımdan beri ${lifeLongestGapDays} gün yatırım yapmamış (${formatIsoToTrDate(lifeLongestGapFromIso)} – ${formatIsoToTrDate(lifeLongestGapToIso)}, devam ediyor).`
+          : `En uzun yatırım boşluğu: ${lifeLongestGapDays} gün (${formatIsoToTrDate(lifeLongestGapFromIso)} – ${formatIsoToTrDate(lifeLongestGapToIso)}).`
       );
     }
     if (gap30PlusCount > 0 || gap15PlusCount > 0) {
       factualNotes.push(
-        `Boşluk sayıları: 15+ gün ara ${gap15PlusCount} kez · 30+ gün ara ${gap30PlusCount} kez.`
+        `Boşluk sayıları: 15+ gün ara ${gap15PlusCount} kez · 30+ gün ara ${gap30PlusCount} kez${
+          longestGapOngoing && lifeDaysSinceLastDeposit !== null && lifeDaysSinceLastDeposit >= 15
+            ? ' (son boşluk devam ediyor)'
+            : ''
+        }.`
       );
-    } else if (lifeDailyArr.length >= 2) {
-      factualNotes.push('15 gün veya üzerinde yatırım boşluğu vermemiş.');
+    } else if (lifeDailyArr.length >= 2 && (lifeDaysSinceLastDeposit ?? 0) < 15) {
+      factualNotes.push(
+        isShortHistory || (prepared.hasDepositCutoff && !usedCommonRange)
+          ? 'Mevcut dosya aralığında 15 gün veya üzerinde yatırım boşluğu görünmüyor.'
+          : '15 gün veya üzerinde yatırım boşluğu vermemiş.'
+      );
     }
     if (trend !== 'steady' && trend !== 'dormant') {
       factualNotes.push(trendNote);
@@ -990,6 +1334,7 @@ export function analyzeGwLife(
       lifeLongestGapDays,
       lifeLongestGapFromIso,
       lifeLongestGapToIso,
+      longestGapOngoing,
       gap15PlusCount,
       gap30PlusCount,
       gapLabel,
@@ -1024,6 +1369,7 @@ export function analyzeGwLife(
       withdrewAfterPeriodEnd,
       trend,
       trendNote,
+      consistencyNote,
       paceChangePct,
       behaviorStyle,
       behaviorLabel,
@@ -1048,22 +1394,48 @@ export function analyzeGwLife(
   const activePlayers = players.filter((p) => p.isActiveInPeriod);
   const inactivePlayers = players.filter((p) => !p.isActiveInPeriod);
   const eligible = activePlayers.filter((p) => p.recommendedBonus > 0);
+  const wdOnlyPlayersCount = players.filter(
+    (p) => p.lifeDepositCount === 0 && p.lifeWithdrawCount > 0
+  ).length;
 
   return {
     summary: {
-      dataStartIso: prepared.dataStartIso,
-      dataEndIso: prepared.dataEndIso,
-      dataStartLabel: prepared.dataStartIso ? formatIsoToTrDate(prepared.dataStartIso) : '-',
-      dataEndLabel: prepared.dataEndIso ? formatIsoToTrDate(prepared.dataEndIso) : '-',
-      dataSpanDays: prepared.dataSpanDays,
+      dataStartIso: effectiveLifeStartIso,
+      dataEndIso: effectiveLifeEndIso,
+      dataStartLabel: effectiveLifeStartIso ? formatIsoToTrDate(effectiveLifeStartIso) : '-',
+      dataEndLabel: effectiveLifeEndIso ? formatIsoToTrDate(effectiveLifeEndIso) : '-',
+      dataSpanDays: effectiveLifeSpanDays,
+      rawStartIso: prepared.dataStartIso,
+      rawEndIso: prepared.dataEndIso,
+      depositStartIso: prepared.depositStartIso,
+      depositEndIso: prepared.depositEndIso,
+      depositStartLabel: prepared.depositStartIso ? formatIsoToTrDate(prepared.depositStartIso) : '-',
+      depositEndLabel: prepared.depositEndIso ? formatIsoToTrDate(prepared.depositEndIso) : '-',
+      withdrawStartIso: prepared.withdrawStartIso,
+      withdrawEndIso: prepared.withdrawEndIso,
+      withdrawStartLabel: prepared.withdrawStartIso ? formatIsoToTrDate(prepared.withdrawStartIso) : '-',
+      withdrawEndLabel: prepared.withdrawEndIso ? formatIsoToTrDate(prepared.withdrawEndIso) : '-',
+      overlapStartIso: prepared.overlapStartIso,
+      overlapEndIso: prepared.overlapEndIso,
+      overlapStartLabel: prepared.overlapStartIso ? formatIsoToTrDate(prepared.overlapStartIso) : '-',
+      overlapEndLabel: prepared.overlapEndIso ? formatIsoToTrDate(prepared.overlapEndIso) : '-',
+      coverageMismatchDays: prepared.coverageMismatchDays,
+      hasDepositCutoff: prepared.hasDepositCutoff,
+      hasWithdrawCutoff: prepared.hasWithdrawCutoff,
+      cutoffFileNames: prepared.cutoffFileNames,
+      wdBeforeDepositStartCount: prepared.wdBeforeDepositStartCount,
+      depBeforeWithdrawStartCount: prepared.depBeforeWithdrawStartCount,
+      usedCommonRange,
+      falseLifeWinnerRiskCount,
+      wdOnlyPlayersCount,
       rangeStartIso: safeStart,
       rangeEndIso: safeEnd,
       rangeStartLabel: safeStart ? formatIsoToTrDate(safeStart) : '-',
       rangeEndLabel: safeEnd ? formatIsoToTrDate(safeEnd) : '-',
       rangeSpanDays,
-      totalRows: prepared.totalRows,
-      totalDepositRows: prepared.totalDepositRows,
-      totalWithdrawRows: prepared.totalWithdrawRows,
+      totalRows: effectiveDepositRows + effectiveWithdrawRows,
+      totalDepositRows: effectiveDepositRows,
+      totalWithdrawRows: effectiveWithdrawRows,
       fixedHour24Count: prepared.fixedHour24Count,
       duplicateRowsRemoved: prepared.duplicateRowsRemoved,
       uniqueUsersTotal: players.length,

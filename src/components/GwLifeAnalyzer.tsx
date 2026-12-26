@@ -156,6 +156,25 @@ function getWithdrawBarColor(ratioPct: number): string {
   return 'bg-[#1bc5bd]';
 }
 
+function getFileDateSpanLabel(parsed: GwParsedFile): string {
+  if (parsed.transactions.length === 0) return '0 gün';
+  let min = parsed.transactions[0].dateIso;
+  let max = parsed.transactions[0].dateIso;
+  for (const tx of parsed.transactions) {
+    if (tx.dateIso < min) min = tx.dateIso;
+    if (tx.dateIso > max) max = tx.dateIso;
+  }
+  return `${formatIsoToTrDate(min)}–${formatIsoToTrDate(max)}`;
+}
+
+function isFileLikelyCapped(parsed: GwParsedFile): boolean {
+  return parsed.meta.rowCount >= 9995 && parsed.meta.rowCount % 1000 === 0;
+}
+
+function makeFileId(parsed: GwParsedFile): string {
+  return `${parsed.meta.fileName}::${parsed.meta.fileSize}::${parsed.meta.rowCount}`;
+}
+
 interface NumberInputProps {
   label: string;
   value: number;
@@ -370,8 +389,8 @@ export function GwLifeAnalyzer() {
   const slot1Ref = useRef<HTMLInputElement>(null);
   const slot2Ref = useRef<HTMLInputElement>(null);
 
-  const [file1, setFile1] = useState<GwParsedFile | null>(null);
-  const [file2, setFile2] = useState<GwParsedFile | null>(null);
+  const [depositFiles, setDepositFiles] = useState<GwParsedFile[]>([]);
+  const [withdrawFiles, setWithdrawFiles] = useState<GwParsedFile[]>([]);
   const [loadingSlot, setLoadingSlot] = useState<1 | 2 | null>(null);
   const [dragSlot, setDragSlot] = useState<1 | 2 | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -381,6 +400,8 @@ export function GwLifeAnalyzer() {
 
   const [rangeStart, setRangeStart] = useState('');
   const [rangeEnd, setRangeEnd] = useState('');
+  const [useCommonRange, setUseCommonRange] = useState(false);
+  const lastMismatchSigRef = useRef<string>('');
 
   const [tabFilter, setTabFilter] = useState<LifeTabFilter>('eligible');
   const [agentFilter, setAgentFilter] = useState<string>('all');
@@ -407,13 +428,38 @@ export function GwLifeAnalyzer() {
     setConfig((prev) => ({ ...prev, [key]: value }));
   }, []);
 
-  const handleUpload = useCallback(async (file: File, slot: 1 | 2) => {
+  const handleUploadFiles = useCallback(async (fileList: FileList | File[], slot: 1 | 2) => {
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
     setLoadingSlot(slot);
     setError(null);
     try {
-      const parsed = await parseTransactionsFile(file);
-      if (slot === 1) setFile1(parsed);
-      else setFile2(parsed);
+      const parsedBatch: GwParsedFile[] = [];
+      for (const f of incoming) {
+        const parsed = await parseTransactionsFile(f);
+        parsedBatch.push(parsed);
+      }
+
+      const mergeUnique = (prev: GwParsedFile[], next: GwParsedFile[]) => {
+        const map = new Map<string, GwParsedFile>();
+        for (const item of prev) map.set(makeFileId(item), item);
+        for (const item of next) map.set(makeFileId(item), item);
+        return Array.from(map.values());
+      };
+
+      const toDeposit: GwParsedFile[] = [];
+      const toWithdraw: GwParsedFile[] = [];
+      for (const parsed of parsedBatch) {
+        // Route cleanly by detected content type when unambiguous, else obey dropzone slot
+        if (parsed.meta.detectedKind === 'deposit') toDeposit.push(parsed);
+        else if (parsed.meta.detectedKind === 'withdraw') toWithdraw.push(parsed);
+        else if (slot === 1) toDeposit.push(parsed);
+        else toWithdraw.push(parsed);
+      }
+
+      if (toDeposit.length > 0) setDepositFiles((prev) => mergeUnique(prev, toDeposit));
+      if (toWithdraw.length > 0) setWithdrawFiles((prev) => mergeUnique(prev, toWithdraw));
+
       setVisibleLimit(50);
       setExpandedKey(null);
     } catch (err) {
@@ -423,78 +469,119 @@ export function GwLifeAnalyzer() {
     }
   }, []);
 
-  const parsedFiles = useMemo(() => {
-    const arr: GwParsedFile[] = [];
-    if (file1) arr.push(file1);
-    if (file2) arr.push(file2);
-    return arr;
-  }, [file1, file2]);
+  const removeFile = useCallback((slot: 1 | 2, fileId: string) => {
+    if (slot === 1) {
+      setDepositFiles((prev) => prev.filter((item) => makeFileId(item) !== fileId));
+    } else {
+      setWithdrawFiles((prev) => prev.filter((item) => makeFileId(item) !== fileId));
+    }
+    setExpandedKey(null);
+  }, []);
+
+  const parsedFiles = useMemo(
+    () => [...depositFiles, ...withdrawFiles],
+    [depositFiles, withdrawFiles]
+  );
 
   const prepared = useMemo(() => {
     if (parsedFiles.length === 0) return null;
     return prepareGwLifeData(parsedFiles);
   }, [parsedFiles]);
 
+  // Automatically default to common overlapping range when a major coverage gap exists
+  // (e.g. 10.000-row capped Deposit file vs full-year Withdraw file) so users never see
+  // hundreds of false "Life'da Kârda" blocks by mistake. Users can still toggle it off.
   useEffect(() => {
-    if (!prepared || !prepared.dataStartIso || !prepared.dataEndIso) {
+    if (!prepared || !prepared.overlapStartIso || prepared.coverageMismatchDays < 30) {
+      if (!prepared) {
+        lastMismatchSigRef.current = '';
+        setUseCommonRange(false);
+      }
+      return;
+    }
+    const sig = `${prepared.depositStartIso}|${prepared.withdrawStartIso}|${prepared.overlapStartIso}|${prepared.overlapEndIso}`;
+    if (lastMismatchSigRef.current !== sig) {
+      lastMismatchSigRef.current = sig;
+      setUseCommonRange(
+        prepared.wdBeforeDepositStartCount > 0 || prepared.depBeforeWithdrawStartCount > 0
+      );
+    }
+  }, [prepared]);
+
+  const boundStartIso = useMemo(() => {
+    if (!prepared) return '';
+    return useCommonRange && prepared.overlapStartIso
+      ? prepared.overlapStartIso
+      : prepared.dataStartIso;
+  }, [prepared, useCommonRange]);
+
+  const boundEndIso = useMemo(() => {
+    if (!prepared) return '';
+    return useCommonRange && prepared.overlapEndIso
+      ? prepared.overlapEndIso
+      : prepared.dataEndIso;
+  }, [prepared, useCommonRange]);
+
+  useEffect(() => {
+    if (!prepared || !boundStartIso || !boundEndIso) {
       setRangeStart('');
       setRangeEnd('');
       return;
     }
-    const minIso = prepared.dataStartIso;
-    const maxIso = prepared.dataEndIso;
     setRangeStart((prev) => {
-      if (prev && prev >= minIso && prev <= maxIso) return prev;
-      const defaultStart = addDaysIso(maxIso, -29);
-      return defaultStart > minIso ? defaultStart : minIso;
+      if (prev && prev >= boundStartIso && prev <= boundEndIso) return prev;
+      const defaultStart = addDaysIso(boundEndIso, -29);
+      return defaultStart > boundStartIso ? defaultStart : boundStartIso;
     });
     setRangeEnd((prev) => {
-      if (prev && prev >= minIso && prev <= maxIso) return prev;
-      return maxIso;
+      if (prev && prev >= boundStartIso && prev <= boundEndIso) return prev;
+      return boundEndIso;
     });
-  }, [prepared]);
+  }, [prepared, boundStartIso, boundEndIso]);
 
   const effectiveStart = useMemo(() => {
-    if (!prepared) return '';
-    if (!rangeStart) return prepared.dataStartIso;
-    return rangeStart < prepared.dataStartIso
-      ? prepared.dataStartIso
-      : rangeStart > prepared.dataEndIso
-        ? prepared.dataEndIso
+    if (!prepared || !boundStartIso || !boundEndIso) return '';
+    if (!rangeStart) return boundStartIso;
+    return rangeStart < boundStartIso
+      ? boundStartIso
+      : rangeStart > boundEndIso
+        ? boundEndIso
         : rangeStart;
-  }, [prepared, rangeStart]);
+  }, [prepared, boundStartIso, boundEndIso, rangeStart]);
 
   const effectiveEnd = useMemo(() => {
-    if (!prepared) return '';
-    if (!rangeEnd) return prepared.dataEndIso;
+    if (!prepared || !boundStartIso || !boundEndIso) return '';
+    if (!rangeEnd) return boundEndIso;
     const clamped =
-      rangeEnd > prepared.dataEndIso
-        ? prepared.dataEndIso
-        : rangeEnd < prepared.dataStartIso
-          ? prepared.dataStartIso
+      rangeEnd > boundEndIso
+        ? boundEndIso
+        : rangeEnd < boundStartIso
+          ? boundStartIso
           : rangeEnd;
     return clamped < effectiveStart ? effectiveStart : clamped;
-  }, [prepared, rangeEnd, effectiveStart]);
+  }, [prepared, boundStartIso, boundEndIso, rangeEnd, effectiveStart]);
 
   const analysis = useMemo(() => {
     if (!prepared || !effectiveStart || !effectiveEnd) return null;
-    return analyzeGwLife(prepared, effectiveStart, effectiveEnd, config);
-  }, [prepared, effectiveStart, effectiveEnd, config]);
+    return analyzeGwLife(prepared, effectiveStart, effectiveEnd, config, {
+      useCommonRange,
+    });
+  }, [prepared, effectiveStart, effectiveEnd, config, useCommonRange]);
 
   const applyPresetDays = useCallback(
     (days: number | 'all') => {
-      if (!prepared || !prepared.dataStartIso || !prepared.dataEndIso) return;
+      if (!prepared || !boundStartIso || !boundEndIso) return;
       if (days === 'all') {
-        setRangeStart(prepared.dataStartIso);
-        setRangeEnd(prepared.dataEndIso);
+        setRangeStart(boundStartIso);
+        setRangeEnd(boundEndIso);
       } else {
-        const candidate = addDaysIso(prepared.dataEndIso, -(days - 1));
-        setRangeStart(candidate > prepared.dataStartIso ? candidate : prepared.dataStartIso);
-        setRangeEnd(prepared.dataEndIso);
+        const candidate = addDaysIso(boundEndIso, -(days - 1));
+        setRangeStart(candidate > boundStartIso ? candidate : boundStartIso);
+        setRangeEnd(boundEndIso);
       }
       setVisibleLimit(50);
     },
-    [prepared]
+    [prepared, boundStartIso, boundEndIso]
   );
 
   const tabCounts = useMemo(() => {
@@ -648,11 +735,13 @@ export function GwLifeAnalyzer() {
   }, [analysis, filteredPlayers, tabFilter]);
 
   const handleResetAll = useCallback(() => {
-    setFile1(null);
-    setFile2(null);
+    setDepositFiles([]);
+    setWithdrawFiles([]);
     setError(null);
     setRangeStart('');
     setRangeEnd('');
+    setUseCommonRange(false);
+    lastMismatchSigRef.current = '';
     setExpandedKey(null);
     setSearchQuery('');
     setAgentFilter('all');
@@ -677,111 +766,136 @@ export function GwLifeAnalyzer() {
 
   const renderUploadSlot = (
     slot: 1 | 2,
-    parsed: GwParsedFile | null,
+    files: GwParsedFile[],
     label: string,
     hint: string,
     inputRef: React.RefObject<HTMLInputElement | null>
   ) => {
     const isDragging = dragSlot === slot;
     const isLoading = loadingSlot === slot;
+    const totalRowsInSlot = files.reduce((s, f) => s + f.meta.rowCount, 0);
 
     return (
-      <div>
-        <span className="block text-xs font-semibold text-[#b5b5c3] mb-2">
-          {label}
-        </span>
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="block text-xs font-semibold text-[#b5b5c3]">{label}</span>
+          {files.length > 0 && (
+            <span className="text-[11px] text-[#9899ac] tabular-nums">
+              {files.length} dosya · {formatGwAmount(totalRowsInSlot)} satır
+            </span>
+          )}
+        </div>
         <input
           ref={inputRef}
           type="file"
+          multiple
           accept=".csv,.xlsx,.xls,.ods,.txt"
           className="hidden"
           onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) {
-              void handleUpload(f, slot);
+            if (e.target.files && e.target.files.length > 0) {
+              void handleUploadFiles(e.target.files, slot);
               e.target.value = '';
             }
           }}
         />
-        {!parsed ? (
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => inputRef.current?.click()}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                inputRef.current?.click();
-              }
-            }}
-            onDragOver={(e) => {
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => inputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              setDragSlot(slot);
-            }}
-            onDragLeave={() => setDragSlot(null)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragSlot(null);
-              const f = e.dataTransfer.files?.[0];
-              if (f) void handleUpload(f, slot);
-            }}
-            className={`min-h-[68px] px-4 py-3 rounded-xl border border-dashed flex items-center gap-3 cursor-pointer transition-colors ${
-              isDragging
-                ? 'border-[#3699ff] bg-[#3699ff]/12 text-[#8fc7ff]'
-                : 'border-[#3a3a54] bg-[#151521] text-[#9899ac] hover:border-[#3699ff] hover:bg-[#1a1f32]'
-            }`}
-          >
-            <div className="w-9 h-9 rounded-lg bg-[#3699ff]/15 text-[#3699ff] flex items-center justify-center shrink-0">
-              <Upload className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium text-white truncate">
-                {isLoading ? 'Dosya okunuyor...' : 'Dosya seçin veya sürükleyin'}
-              </div>
-              <div className="text-[11px] text-[#6c7293] truncate">{hint}</div>
-            </div>
+              inputRef.current?.click();
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragSlot(slot);
+          }}
+          onDragLeave={() => setDragSlot(null)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragSlot(null);
+            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+              void handleUploadFiles(e.dataTransfer.files, slot);
+            }
+          }}
+          className={`min-h-[64px] px-4 py-2.5 rounded-xl border border-dashed flex items-center gap-3 cursor-pointer transition-colors ${
+            isDragging
+              ? 'border-[#3699ff] bg-[#3699ff]/12 text-[#8fc7ff]'
+              : 'border-[#3a3a54] bg-[#151521] text-[#9899ac] hover:border-[#3699ff] hover:bg-[#1a1f32]'
+          }`}
+        >
+          <div className="w-9 h-9 rounded-lg bg-[#3699ff]/15 text-[#3699ff] flex items-center justify-center shrink-0">
+            <Upload className="w-4 h-4" />
           </div>
-        ) : (
-          <div className="min-h-[68px] px-4 py-3 rounded-xl border border-[#3699ff]/35 bg-[#3699ff]/8 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-[#3699ff]/15 text-[#3699ff] flex items-center justify-center shrink-0">
-                <FileSpreadsheet className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[13px] font-semibold text-white truncate max-w-[240px]">
-                    {parsed.meta.fileName}
-                  </span>
-                  {getKindBadge(parsed.meta.detectedKind)}
-                </div>
-                <div className="text-[11px] text-[#9899ac] tabular-nums mt-0.5">
-                  {formatGwAmount(parsed.meta.rowCount)} satır
-                  {parsed.meta.fixedHour24Count > 0 && (
-                    <span className="text-[#ffc554]">
-                      {' '}
-                      · {parsed.meta.fixedHour24Count} saat düzeltildi
-                    </span>
-                  )}
-                </div>
-              </div>
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-white truncate">
+              {isLoading
+                ? 'Dosyalar okunuyor...'
+                : files.length === 0
+                  ? 'Dosya seçin veya sürükleyin (çoklu destekli)'
+                  : '+ Başka parça dosya ekle'}
             </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => inputRef.current?.click()}
-                className="px-2.5 py-1.5 rounded-md text-[11px] font-medium text-[#8fc7ff] hover:bg-[#3699ff]/15 transition-colors"
-              >
-                Değiştir
-              </button>
-              <button
-                type="button"
-                onClick={() => (slot === 1 ? setFile1(null) : setFile2(null))}
-                title="Dosyayı kaldır"
-                className="p-1.5 rounded-md text-[#9899ac] hover:text-[#ff8795] hover:bg-[#e03e52]/15 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <div className="text-[11px] text-[#6c7293] truncate">{hint}</div>
+          </div>
+        </div>
+
+        {files.length > 0 && (
+          <div className="space-y-1.5">
+            {files.map((parsed) => {
+              const id = makeFileId(parsed);
+              const capped = isFileLikelyCapped(parsed);
+              return (
+                <div
+                  key={id}
+                  className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${
+                    capped
+                      ? 'border-[#ffa800]/45 bg-[#ffa800]/10'
+                      : 'border-[#3699ff]/30 bg-[#3699ff]/8'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileSpreadsheet
+                      className={`w-4 h-4 shrink-0 ${
+                        capped ? 'text-[#ffc554]' : 'text-[#3699ff]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[12px] font-semibold text-white truncate max-w-[200px]">
+                          {parsed.meta.fileName}
+                        </span>
+                        {getKindBadge(parsed.meta.detectedKind)}
+                        {capped && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#ffa800]/20 text-[#ffc554] border border-[#ffa800]/40">
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            10.000 sınırı!
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10.5px] text-[#9899ac] tabular-nums mt-0.5">
+                        {formatGwAmount(parsed.meta.rowCount)} satır · {getFileDateSpanLabel(parsed)}
+                        {parsed.meta.fixedHour24Count > 0 && (
+                          <span className="text-[#ffc554]">
+                            {' '}
+                            · {parsed.meta.fixedHour24Count} saat düzeltildi
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeFile(slot, id)}
+                    title="Dosyayı kaldır"
+                    className="p-1 rounded-md text-[#9899ac] hover:text-[#ff8795] hover:bg-[#e03e52]/15 transition-colors shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -863,7 +977,19 @@ export function GwLifeAnalyzer() {
                 <div className="flex items-center gap-1.5 text-[11px] text-[#6c7293] truncate">
                   <span>{p.primaryAgent === 'Atanmamış' ? 'Temsilci yok' : `@${p.primaryAgent}`}</span>
                   <span>·</span>
-                  <span className={`font-medium ${p.isSerialPlayer ? 'text-[#5ce1da]' : 'text-[#9899ac]'}`}>
+                  <span
+                    className={`font-medium truncate ${
+                      p.behaviorLabel === 'Sadece Çekim'
+                        ? 'text-[#ff8795]'
+                        : p.behaviorLabel === 'Yeni Düzenli'
+                          ? 'text-[#8fc7ff]'
+                          : p.isSerialPlayer
+                            ? 'text-[#5ce1da]'
+                            : p.gap30PlusCount > 0 || p.gap15PlusCount > 0
+                              ? 'text-[#ffc554]'
+                              : 'text-[#9899ac]'
+                    }`}
+                  >
                     {p.behaviorLabel}
                   </span>
                 </div>
@@ -965,9 +1091,13 @@ export function GwLifeAnalyzer() {
                       : 'text-[#6c7293]'
                 }
               >
-                {p.lifeLongestGapDays !== null
-                  ? `Maks ara: ${p.lifeLongestGapDays}g`
-                  : 'Tek gün'}
+                {p.lifeLongestGapDays !== null && p.lifeLongestGapDays > 0
+                  ? p.longestGapOngoing && p.lifeLongestGapDays >= 15
+                    ? `Ara: ${p.lifeLongestGapDays}g (sürüyor)`
+                    : `Maks ara: ${p.lifeLongestGapDays}g`
+                  : p.lifeDepositCount === 0
+                    ? 'Yatırım yok'
+                    : 'Ara yok'}
               </span>
               <span className="text-[#3a3a54]">•</span>
               <span className={isLastWithdraw ? 'text-[#ff8795]' : 'text-[#6c7293]'}>
@@ -1063,9 +1193,13 @@ export function GwLifeAnalyzer() {
                         : 'text-white'
                   }`}
                 >
-                  {p.lifeLongestGapDays !== null
-                    ? `En uzun ${p.lifeLongestGapDays} gün`
-                    : 'Tek gün'}
+                  {p.lifeLongestGapDays !== null && p.lifeLongestGapDays > 0
+                    ? `En uzun ${p.lifeLongestGapDays} gün${
+                        p.longestGapOngoing && p.lifeLongestGapDays >= 15 ? ' (sürüyor)' : ''
+                      }`
+                    : p.lifeDepositCount === 0
+                      ? 'Yatırım yok'
+                      : 'Ara yok'}
                 </div>
                 <div className="text-[11px] text-[#9899ac] mt-0.5">
                   15+ gün: <strong className="text-white">{p.gap15PlusCount}×</strong> · 30+ gün:{' '}
@@ -1383,16 +1517,16 @@ export function GwLifeAnalyzer() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {renderUploadSlot(
             1,
-            file1,
-            '1. Dosya (Yatırımlar)',
-            '.csv, .xlsx, .xls — Uzun dönem Deposit geçmişi',
+            depositFiles,
+            '1. Yatırım Dosyaları (Deposit)',
+            'Birden fazla parça yükleyebilirsiniz (örn. 3 aylık CSVler)',
             slot1Ref
           )}
           {renderUploadSlot(
             2,
-            file2,
-            '2. Dosya (Çekimler)',
-            '.csv, .xlsx, .xls — Uzun dönem Withdraw geçmişi',
+            withdrawFiles,
+            '2. Çekim Dosyaları (Withdraw)',
+            'Birden fazla parça yükleyebilirsiniz (otomatik birleşir)',
             slot2Ref
           )}
         </div>
@@ -1404,6 +1538,105 @@ export function GwLifeAnalyzer() {
           </div>
         )}
 
+        {/* Detected Coverage / 10k Export Cap Warning Banner */}
+        {prepared &&
+          analysis &&
+          (prepared.hasDepositCutoff ||
+            prepared.hasWithdrawCutoff ||
+            prepared.coverageMismatchDays >= 14) && (
+            <div className="rounded-xl border border-[#ffa800]/45 bg-[#ffa800]/10 p-4 space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-[#ffc554] shrink-0 mt-0.5" />
+                <div className="space-y-1.5 text-xs text-[#ffe7b3] flex-1">
+                  <div className="font-semibold text-white">
+                    Dosya tarih aralığı uyarısı — eksik geçmiş tespit edildi
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] tabular-nums text-[#f5d58e]">
+                    <span>
+                      Yatırım dosyaları:{' '}
+                      <strong className="text-white">
+                        {analysis.summary.depositStartLabel} – {analysis.summary.depositEndLabel}
+                      </strong>
+                    </span>
+                    <span>
+                      Çekim dosyaları:{' '}
+                      <strong className="text-white">
+                        {analysis.summary.withdrawStartLabel} – {analysis.summary.withdrawEndLabel}
+                      </strong>
+                    </span>
+                    {prepared.coverageMismatchDays > 0 && (
+                      <span>
+                        Fark:{' '}
+                        <strong className="text-[#ffc554]">
+                          {prepared.coverageMismatchDays} gün
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                  {(prepared.hasDepositCutoff || prepared.hasWithdrawCutoff) && (
+                    <p className="text-[11.5px] leading-relaxed text-[#f7e2b2]">
+                      <strong>
+                        {prepared.cutoffFileNames.join(', ')}
+                      </strong>{' '}
+                      dosyası tam <strong>10.000 satır</strong> sınırına takılmış. Panel tek
+                      seferde en fazla 10.000 satır verdiği için daha eski işlemler bu dosyada
+                      yer almıyor. Tam 12 ay görmek için dosyaları 2–3 aylık parçalar halinde
+                      indirip yukarıya toplu yükleyebilirsiniz (tekrar eden satırlar otomatik
+                      ayıklanır).
+                    </p>
+                  )}
+                  {prepared.wdBeforeDepositStartCount > 0 && (
+                    <p className="text-[11.5px] leading-relaxed text-[#f7e2b2]">
+                      Yatırım başlangıcından (<strong>{analysis.summary.depositStartLabel}</strong>
+                      ) önce{' '}
+                      <strong>
+                        {formatGwAmount(prepared.wdBeforeDepositStartCount)} çekim
+                      </strong>{' '}
+                      kaydı var fakat o tarihlerin yatırımları dosyada yok.
+                      {!useCommonRange && analysis.summary.falseLifeWinnerRiskCount > 0 && (
+                        <>
+                          {' '}
+                          Bu yüzden{' '}
+                          <strong className="text-[#ff9ea9]">
+                            {analysis.summary.falseLifeWinnerRiskCount} aktif oyuncu
+                          </strong>{' '}
+                          gerçekte öyle olmasa bile &quot;Life&apos;da Kârda&quot; görünebilir.
+                        </>
+                      )}
+                    </p>
+                  )}
+                  {prepared.overlapStartIso && prepared.overlapEndIso && (
+                    <div className="pt-1">
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#151521]/80 border border-[#ffa800]/40 text-[12px] font-medium text-white cursor-pointer hover:bg-[#1e1e2d] transition-colors">
+                        <input
+                          type="checkbox"
+                          checked={useCommonRange}
+                          onChange={(e) => {
+                            setUseCommonRange(e.target.checked);
+                            setVisibleLimit(50);
+                            setExpandedKey(null);
+                          }}
+                          className="rounded border-[#ffa800]/60 bg-[#151521] text-[#3699ff] focus:ring-0"
+                        />
+                        <span>
+                          Sadece ortak tarih aralığına göre Life hesapla (
+                          {analysis.summary.overlapStartLabel} –{' '}
+                          {analysis.summary.overlapEndLabel})
+                        </span>
+                      </label>
+                      {useCommonRange && prepared.wdBeforeDepositStartCount > 0 && (
+                        <span className="ml-2 text-[11px] text-[#ffe09e]">
+                          {formatGwAmount(prepared.wdBeforeDepositStartCount)} eski çekim dışarıda
+                          bırakıldı (ham veriyi görmek için kapatabilirsiniz).
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
         {/* Detected Full Span + Selectable Focus Date Range Bar */}
         {prepared && analysis && (
           <div className="rounded-xl bg-[#151521] border border-[#2b2b40] p-4 space-y-3.5">
@@ -1411,8 +1644,8 @@ export function GwLifeAnalyzer() {
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-white">
                   <History className="w-3.5 h-3.5 text-[#8fc7ff]" />
-                  Tüm Veri (Life): {analysis.summary.dataStartLabel} –{' '}
-                  {analysis.summary.dataEndLabel}
+                  {analysis.summary.usedCommonRange ? 'Ortak Aralık (Life):' : 'Tüm Veri (Life):'}{' '}
+                  {analysis.summary.dataStartLabel} – {analysis.summary.dataEndLabel}
                   <span className="text-[#6c7293] font-normal">
                     ({analysis.summary.dataSpanDays} gün)
                   </span>
@@ -1452,8 +1685,8 @@ export function GwLifeAnalyzer() {
                   <input
                     type="date"
                     value={effectiveStart}
-                    min={prepared.dataStartIso}
-                    max={prepared.dataEndIso}
+                    min={boundStartIso}
+                    max={boundEndIso}
                     onChange={(e) => {
                       const val = e.target.value;
                       if (!val) return;
@@ -1472,8 +1705,8 @@ export function GwLifeAnalyzer() {
                   <input
                     type="date"
                     value={effectiveEnd}
-                    min={prepared.dataStartIso}
-                    max={prepared.dataEndIso}
+                    min={boundStartIso}
+                    max={boundEndIso}
                     onChange={(e) => {
                       const val = e.target.value;
                       if (!val) return;

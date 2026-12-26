@@ -33,12 +33,14 @@ export interface GhostAutoMatch {
   depositsAfterWdTotal: number;
   firstDepositAfterWd: GhostTxSnapshot | null;
   latestDepositAfterWd: GhostTxSnapshot | null;
+  daysSinceLastWithdraw: number | null;
   explanation: string;
 }
 
 export interface GhostAutoMatchSummary {
   dateRangeStartLabel: string;
   dateRangeEndLabel: string;
+  dateRangeEndIso: string;
   spanDays: number;
   totalDepositRows: number;
   totalWithdrawRows: number;
@@ -48,6 +50,7 @@ export interface GhostAutoMatchSummary {
   returnedAmount: number;
   stillGhostCount: number;
   stillGhostAmount: number;
+  staleGhostCount: number;
   depositOnlyCount: number;
   notFoundCount: number;
 }
@@ -144,6 +147,7 @@ export function matchGhostsWithTransactions(
   let returnedAmount = 0;
   let stillGhostCount = 0;
   let stillGhostAmount = 0;
+  let staleGhostCount = 0;
   let depositOnlyCount = 0;
   let notFoundCount = 0;
 
@@ -181,6 +185,7 @@ export function matchGhostsWithTransactions(
         depositsAfterWdTotal: 0,
         firstDepositAfterWd: null,
         latestDepositAfterWd: null,
+        daysSinceLastWithdraw: null,
         explanation: 'Yüklenen dosyalarda bu kullanıcıya ait işlem bulunamadı.',
       });
       continue;
@@ -210,6 +215,7 @@ export function matchGhostsWithTransactions(
         depositsAfterWdTotal: 0,
         firstDepositAfterWd: null,
         latestDepositAfterWd: null,
+        daysSinceLastWithdraw: null,
         explanation: latestDepositTx
           ? `Dosyada çekimi yok ama ${latestDepositTx.dateTimeLabel} tarihinde ${formatGhostAmount(latestDepositTx.amount)} yatırım yapmış. Çekimi eski tarihli olabilir, kontrol edin.`
           : 'Dosyada çekim kaydı bulunamadı.',
@@ -251,12 +257,14 @@ export function matchGhostsWithTransactions(
         depositsAfterWdTotal: totalAfter,
         firstDepositAfterWd: toSnapshot(firstAfter),
         latestDepositAfterWd: toSnapshot(latestAfter),
+        daysSinceLastWithdraw: maxIso ? diffDaysIso(lastWithdrawTx.dateIso, maxIso) : null,
         explanation: `${dateInfo} Son çekim: ${lastWithdrawTx.dateTimeLabel}. Listeden kaldırıldı.${mismatchNote}`,
       });
     } else {
       stillGhostCount++;
       stillGhostAmount += player.amount;
       const daysSince = maxIso ? diffDaysIso(lastWithdrawTx.dateIso, maxIso) : 0;
+      if (daysSince >= 30) staleGhostCount++;
       const mismatchNote =
         player.amount > 0 && Math.abs(lastWithdrawTx.amount - player.amount) / Math.max(player.amount, 1) > 0.1
           ? ` (Listede ${formatGhostAmount(player.amount)}, son çekim ${formatGhostAmount(lastWithdrawTx.amount)})`
@@ -276,6 +284,7 @@ export function matchGhostsWithTransactions(
         depositsAfterWdTotal: 0,
         firstDepositAfterWd: null,
         latestDepositAfterWd: null,
+        daysSinceLastWithdraw: daysSince,
         explanation: `Son çekimi ${lastWithdrawTx.dateTimeLabel} (${formatGhostAmount(lastWithdrawTx.amount)}), sonrasında yatırım yok (${daysSince === 0 ? 'son gün' : `${daysSince} gündür`}). Listede kalıyor.${mismatchNote}`,
       });
     }
@@ -285,6 +294,7 @@ export function matchGhostsWithTransactions(
     summary: {
       dateRangeStartLabel: minIso ? formatIsoToTrDate(minIso) : '-',
       dateRangeEndLabel: maxIso ? formatIsoToTrDate(maxIso) : '-',
+      dateRangeEndIso: maxIso,
       spanDays,
       totalDepositRows,
       totalWithdrawRows,
@@ -294,6 +304,7 @@ export function matchGhostsWithTransactions(
       returnedAmount,
       stillGhostCount,
       stillGhostAmount,
+      staleGhostCount,
       depositOnlyCount,
       notFoundCount,
     },

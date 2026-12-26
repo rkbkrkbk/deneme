@@ -6,12 +6,17 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
+  Clock,
   Copy,
   Download,
   FileSpreadsheet,
   HelpCircle,
+  History,
   Plus,
+  Save,
   Search,
   Trash2,
   Undo2,
@@ -48,7 +53,54 @@ import {
   parseTransactionsFile,
 } from '../lib/gwAnalyzer';
 
-type FilterKind = 'all' | GhostAutoStatus | 'overridden';
+type FilterKind = 'all' | GhostAutoStatus | 'stale30' | 'overridden';
+
+const SAVED_LIST_STORAGE_KEY = 'ghost_last_saved_list_v1';
+
+interface SavedGhostList {
+  savedAtIso: string;
+  savedAtLabel: string;
+  titleDate: string;
+  players: GhostPlayer[];
+  rawText: string;
+  signature: string;
+}
+
+function makeListSignature(players: GhostPlayer[]): string {
+  return players
+    .map((p) => `${p.key}:${Math.round(p.amount)}:${p.rep}:${p.isNewBatch ? 1 : 0}:${p.batchDate ?? ''}`)
+    .sort()
+    .join('|');
+}
+
+function loadSavedList(): SavedGhostList | null {
+  try {
+    const raw = localStorage.getItem(SAVED_LIST_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedGhostList>;
+    if (!parsed || !Array.isArray(parsed.players) || parsed.players.length === 0) return null;
+    return {
+      savedAtIso: parsed.savedAtIso ?? '',
+      savedAtLabel: parsed.savedAtLabel ?? '',
+      titleDate: parsed.titleDate ?? '',
+      players: parsed.players,
+      rawText: parsed.rawText ?? '',
+      signature: parsed.signature ?? makeListSignature(parsed.players),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function formatNowLabelTr(): string {
+  return new Date().toLocaleString('tr-TR', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 function triggerDownload(content: string, filename: string, mime = 'text/csv;charset=utf-8') {
   const blob = new Blob([content], { type: mime });
@@ -166,6 +218,13 @@ export function GhostPlayersAuto() {
   const [copiedUserKey, setCopiedUserKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
+  // Saved last list memory & explicit prompts
+  const [savedList, setSavedList] = useState<SavedGhostList | null>(loadSavedList);
+  const [showSavedDrawer, setShowSavedDrawer] = useState(false);
+  const [dismissedSaveSig, setDismissedSaveSig] = useState<string | null>(null);
+  const [dismissedStaleKey, setDismissedStaleKey] = useState<string | null>(null);
+  const [justSavedToast, setJustSavedToast] = useState<string | null>(null);
+
   const existingParsed = useMemo(() => {
     if (!existingText.trim()) return null;
     return parseGhostList(existingText);
@@ -183,12 +242,24 @@ export function GhostPlayersAuto() {
     return list;
   }, [file1, file2]);
 
+  const comparisonSource: 'pasted' | 'saved' | null = useMemo(() => {
+    if (existingParsed && existingParsed.players.length > 0) return 'pasted';
+    if (savedList && savedList.players.length > 0) return 'saved';
+    return null;
+  }, [existingParsed, savedList]);
+
+  const sourcePlayers = useMemo(() => {
+    if (comparisonSource === 'pasted' && existingParsed) return existingParsed.players;
+    if (comparisonSource === 'saved' && savedList) return savedList.players;
+    return [];
+  }, [comparisonSource, existingParsed, savedList]);
+
   const matchResult = useMemo(() => {
-    if (!existingParsed || existingParsed.players.length === 0 || parsedFiles.length === 0) {
+    if (sourcePlayers.length === 0 || parsedFiles.length === 0) {
       return null;
     }
-    return matchGhostsWithTransactions(existingParsed.players, parsedFiles);
-  }, [existingParsed, parsedFiles]);
+    return matchGhostsWithTransactions(sourcePlayers, parsedFiles);
+  }, [sourcePlayers, parsedFiles]);
 
   const isMatchRemoved = useCallback(
     (m: GhostAutoMatch) => {
@@ -199,6 +270,42 @@ export function GhostPlayersAuto() {
     },
     [overrides]
   );
+
+  const staleAllMatches = useMemo(() => {
+    if (!matchResult) return [];
+    return matchResult.matches
+      .filter(
+        (m) =>
+          m.status === 'still_ghost' &&
+          m.daysSinceLastWithdraw !== null &&
+          m.daysSinceLastWithdraw >= 30
+      )
+      .sort((a, b) => (b.daysSinceLastWithdraw ?? 0) - (a.daysSinceLastWithdraw ?? 0));
+  }, [matchResult]);
+
+  const stalePendingMatches = useMemo(
+    () => staleAllMatches.filter((m) => !isMatchRemoved(m)),
+    [staleAllMatches, isMatchRemoved]
+  );
+
+  const stalePromptKey = useMemo(() => {
+    if (!matchResult || staleAllMatches.length === 0) return '';
+    return `${matchResult.summary.dateRangeEndIso}:${staleAllMatches.map((m) => m.player.key).join(',')}`;
+  }, [matchResult, staleAllMatches]);
+
+  const handleRemoveAllStale = useCallback(() => {
+    setOverrides((prev) => {
+      const next = { ...prev };
+      for (const m of staleAllMatches) {
+        next[m.player.key] = true;
+      }
+      return next;
+    });
+  }, [staleAllMatches]);
+
+  const handleRemoveSingleMatch = useCallback((m: GhostAutoMatch) => {
+    setOverrides((prev) => ({ ...prev, [m.player.key]: true }));
+  }, []);
 
   const toggleOverride = useCallback((m: GhostAutoMatch) => {
     setOverrides((prev) => {
@@ -277,6 +384,13 @@ export function GhostPlayersAuto() {
       }
       if (filterKind === 'overridden') {
         return Object.prototype.hasOwnProperty.call(overrides, m.player.key);
+      }
+      if (filterKind === 'stale30') {
+        return (
+          m.status === 'still_ghost' &&
+          m.daysSinceLastWithdraw !== null &&
+          m.daysSinceLastWithdraw >= 30
+        );
       }
       if (filterKind !== 'all') {
         return m.status === filterKind;
@@ -411,6 +525,74 @@ export function GhostPlayersAuto() {
     triggerDownload(csv, `cekip-gelmeyenler-guncel-${getDaysAgoIso(0)}.csv`);
   }, [finalPlayers]);
 
+  const currentFinalSig = useMemo(() => {
+    if (finalPlayers.length === 0) return '';
+    return makeListSignature(finalPlayers);
+  }, [finalPlayers]);
+
+  const shouldAskSave = useMemo(() => {
+    if (!matchResult || finalPlayers.length === 0 || !currentFinalSig) return false;
+    if (savedList?.signature === currentFinalSig) return false;
+    if (dismissedSaveSig === currentFinalSig) return false;
+    return true;
+  }, [matchResult, finalPlayers.length, currentFinalSig, savedList, dismissedSaveSig]);
+
+  const persistGhostList = useCallback((playersToSave: GhostPlayer[], rawTextToSave: string) => {
+    if (playersToSave.length === 0) return;
+    const payload: SavedGhostList = {
+      savedAtIso: getDaysAgoIso(0),
+      savedAtLabel: formatNowLabelTr(),
+      titleDate: formatTodayTitleTr(),
+      players: playersToSave,
+      rawText: rawTextToSave,
+      signature: makeListSignature(playersToSave),
+    };
+    try {
+      localStorage.setItem(SAVED_LIST_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+    setSavedList(payload);
+    setDismissedSaveSig(payload.signature);
+    setJustSavedToast(`${playersToSave.length} oyunculu liste kaydedildi.`);
+    window.setTimeout(() => setJustSavedToast(null), 2500);
+  }, []);
+
+  const handleSaveCurrentFinalList = useCallback(() => {
+    persistGhostList(finalPlayers, reportText);
+  }, [persistGhostList, finalPlayers, reportText]);
+
+  const handleSavePastedBaseline = useCallback(() => {
+    if (!existingParsed || existingParsed.players.length === 0) return;
+    persistGhostList(existingParsed.players, existingText);
+  }, [persistGhostList, existingParsed, existingText]);
+
+  const handleLoadSavedToInput = useCallback(() => {
+    if (!savedList) return;
+    const text =
+      savedList.rawText.trim() ||
+      savedList.players
+        .map((p) => {
+          const rep = p.rep ? ` @${p.rep}` : '';
+          return `${p.username}${p.fullName ? ` - ${p.fullName}` : ''} - ${formatGhostAmount(p.amount)}${rep}`;
+        })
+        .join('\n');
+    setExistingText(text);
+    setOverrides({});
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [savedList]);
+
+  const handleDeleteSavedList = useCallback(() => {
+    try {
+      localStorage.removeItem(SAVED_LIST_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setSavedList(null);
+    setShowSavedDrawer(false);
+    setDismissedSaveSig(null);
+  }, []);
+
   const handleResetAll = useCallback(() => {
     setExistingText('');
     setNewBatchText('');
@@ -420,6 +602,8 @@ export function GhostPlayersAuto() {
     setSearchQuery('');
     setFilterKind('all');
     setFileError(null);
+    setDismissedSaveSig(null);
+    setDismissedStaleKey(null);
   }, []);
 
   const overriddenCount = Object.keys(overrides).length;
@@ -583,20 +767,47 @@ export function GhostPlayersAuto() {
           />
 
           {existingParsed && existingParsed.players.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9899ac] tabular-nums">
-              <span>
-                Toplam tutar:{' '}
-                <strong className="text-white">
-                  {formatGhostAmount(
-                    existingParsed.players.reduce((s, p) => s + p.amount, 0)
-                  )}
-                </strong>
-              </span>
-              {existingParsed.skippedLines > 0 && (
-                <span className="text-[#ffc554]">
-                  {existingParsed.skippedLines} satır atlandı
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9899ac] tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span>
+                  Toplam tutar:{' '}
+                  <strong className="text-white">
+                    {formatGhostAmount(
+                      existingParsed.players.reduce((s, p) => s + p.amount, 0)
+                    )}
+                  </strong>
                 </span>
+                {existingParsed.skippedLines > 0 && (
+                  <span className="text-[#ffc554]">
+                    {existingParsed.skippedLines} satır atlandı
+                  </span>
+                )}
+              </div>
+              {!matchResult && (
+                <button
+                  type="button"
+                  onClick={handleSavePastedBaseline}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#3699ff]/15 text-[#8fc7ff] hover:bg-[#3699ff]/25 font-medium transition-colors"
+                >
+                  <Save className="w-3 h-3" />
+                  Hafızaya Kaydet
+                </button>
               )}
+            </div>
+          )}
+          {!existingText.trim() && savedList && (
+            <div className="rounded-lg bg-[#3699ff]/10 border border-[#3699ff]/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#b9dcff]">
+              <span>
+                Kayıtlı son liste hazır (<strong>{savedList.players.length} oyuncu</strong> ·{' '}
+                {savedList.savedAtLabel}). Sadece Excel yükleyerek otomatik karşılaştırabilirsiniz.
+              </span>
+              <button
+                type="button"
+                onClick={handleLoadSavedToInput}
+                className="text-[#8fc7ff] hover:text-white font-semibold underline-offset-2 hover:underline shrink-0"
+              >
+                Buraya Yapıştır
+              </button>
             </div>
           )}
         </section>
@@ -657,6 +868,27 @@ export function GhostPlayersAuto() {
       {/* Results Section */}
       {matchResult && (
         <>
+          {/* Auto-Comparison Banner when comparing against saved list */}
+          {comparisonSource === 'saved' && savedList && (
+            <div className="rounded-xl bg-[#3699ff]/12 border border-[#3699ff]/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#cde5ff]">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-[#8fc7ff] shrink-0" />
+                <span>
+                  Yeni Excel otomatik olarak kayıtlı son listenizle (
+                  <strong>{savedList.savedAtLabel}</strong> ·{' '}
+                  <strong>{savedList.players.length} oyuncu</strong>) karşılaştırıldı.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleLoadSavedToInput}
+                className="px-2.5 py-1 rounded-md bg-[#151521] border border-[#3699ff]/40 text-[#8fc7ff] hover:text-white font-medium whitespace-nowrap shrink-0"
+              >
+                Listeyi 1. Kutuya Al
+              </button>
+            </div>
+          )}
+
           {/* KPI Tiles */}
           <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div className="relative overflow-hidden rounded-xl bg-[#11877b] text-white p-5">
@@ -712,6 +944,67 @@ export function GhostPlayersAuto() {
             </div>
           </section>
 
+          {/* 1+ Month Stale Ghost Prompt */}
+          {stalePendingMatches.length > 0 && dismissedStaleKey !== stalePromptKey && (
+            <section className="rounded-xl border border-[#ffa800]/45 bg-[#ffa800]/10 p-4 sm:p-5 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Clock className="w-5 h-5 text-[#ffc554] shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-[14px] font-semibold text-white">
+                      1 aydan uzun süredir gelmeyen {stalePendingMatches.length} oyuncu var
+                    </h3>
+                    <p className="text-[12px] text-[#f7e2b2] mt-0.5">
+                      Bu oyuncular son çekiminden beri 30+ gündür geri gelmedi. Listeden kaldırmak
+                      ister misiniz?
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleRemoveAllStale}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#c97600] hover:bg-[#b36900] text-white transition-colors whitespace-nowrap"
+                  >
+                    <UserX className="w-3.5 h-3.5" />
+                    Tümünü Kaldır ({stalePendingMatches.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedStaleKey(stalePromptKey)}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium bg-[#151521] border border-[#323248] text-[#d1d3e0] hover:text-white transition-colors whitespace-nowrap"
+                  >
+                    Listede Kalsın
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                {stalePendingMatches.map((m) => (
+                  <div
+                    key={m.player.key}
+                    className="rounded-lg bg-[#151521]/85 border border-[#ffa800]/25 px-3 py-2 flex items-center justify-between gap-2 text-xs tabular-nums"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-white truncate">{m.player.username}</div>
+                      <div className="text-[10.5px] text-[#f5d58e]">
+                        <strong>{m.daysSinceLastWithdraw} gündür</strong> gelmiyor ·{' '}
+                        {formatGhostAmount(m.player.amount)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveSingleMatch(m)}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[#ffa800]/18 text-[#ffc554] hover:bg-[#ffa800]/30 transition-colors shrink-0"
+                    >
+                      Kaldır
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* Match Table */}
           <section className="bg-[#1e1e2d] rounded-xl border border-[#2b2b40] overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-[#2b2b40] space-y-3">
@@ -721,6 +1014,13 @@ export function GhostPlayersAuto() {
                     ['all', 'Tümü', matchResult.matches.length],
                     ['returned', 'Geri Geldi (Kaldırılan)', matchResult.summary.returnedCount],
                     ['still_ghost', 'Hâlâ Gelmedi', matchResult.summary.stillGhostCount],
+                    ...(staleAllMatches.length > 0
+                      ? ([['stale30', '1+ Aydır Gelmeyen', staleAllMatches.length]] as [
+                          FilterKind,
+                          string,
+                          number,
+                        ][])
+                      : []),
                     ['deposit_only', 'Çekim Yok · Yatırım Var', matchResult.summary.depositOnlyCount],
                     ['not_found', 'Dosyada Yok', matchResult.summary.notFoundCount],
                     ...(overriddenCount > 0
@@ -857,6 +1157,14 @@ export function GhostPlayersAuto() {
                               Son yatırım: {m.latestDeposit.dateTimeLabel}
                             </span>
                           )}
+                          {m.status === 'still_ghost' &&
+                            m.daysSinceLastWithdraw !== null &&
+                            m.daysSinceLastWithdraw >= 30 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ffa800]/18 text-[#ffc554] text-[10.5px] font-semibold tabular-nums">
+                                <Clock className="w-3 h-3" />
+                                {m.daysSinceLastWithdraw} gündür gelmiyor
+                              </span>
+                            )}
                         </div>
                       </div>
 
@@ -937,6 +1245,48 @@ export function GhostPlayersAuto() {
 
           {/* Step 4: Final Slack Report (same polished style as Çekip Gelmeyenler tab) */}
           <section className="space-y-4">
+            {/* Explicit Save Confirmation Prompt */}
+            {shouldAskSave && (
+              <div className="rounded-xl border border-[#11877b]/45 bg-[#11877b]/12 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-xs text-[#d6f5f2]">
+                  <Save className="w-4 h-4 text-[#5ce1da] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-white text-[13px]">
+                      Yeni liste hazır — hafızaya kaydedilsin mi?
+                    </div>
+                    <div className="text-[11.5px] text-[#b4e7e2] mt-0.5">
+                      Kaydederseniz bir sonraki Excel yüklemenizde otomatik olarak bu{' '}
+                      <strong>{finalPlayers.length} oyunculu</strong> liste ile karşılaştırılır.
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleSaveCurrentFinalList}
+                    className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-[#159a8c] hover:bg-[#118075] text-white transition-colors whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Evet, Kaydet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedSaveSig(currentFinalSig)}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-[#151521] border border-[#323248] text-[#b5b5c3] hover:text-white transition-colors whitespace-nowrap"
+                  >
+                    Şimdi Değil
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {justSavedToast && (
+              <div className="rounded-lg bg-[#11877b]/18 border border-[#11877b]/40 px-3.5 py-2 text-xs font-medium text-[#5ce1da] flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{justSavedToast}</span>
+              </div>
+            )}
+
             <div className="bg-[#1e1e2d] rounded-xl border border-[#2b2b40] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <h2 className="text-[15px] font-semibold text-white">
@@ -1014,6 +1364,16 @@ export function GhostPlayersAuto() {
                     )}
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={handleSaveCurrentFinalList}
+                  disabled={finalPlayers.length === 0 || savedList?.signature === currentFinalSig}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#3699ff]/15 hover:bg-[#3699ff]/25 text-[#8fc7ff] border border-[#3699ff]/30 disabled:opacity-40 transition-colors whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savedList?.signature === currentFinalSig ? 'Kaydedildi' : 'Listeyi Kaydet'}
+                </button>
 
                 <button
                   type="button"
@@ -1132,6 +1492,135 @@ export function GhostPlayersAuto() {
           </section>
         </>
       )}
+
+      {/* Collapsible Bottom Memory Panel: Last Saved Çekip Gelmeyenler List */}
+      <section className="bg-[#1e1e2d] rounded-xl border border-[#2b2b40] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowSavedDrawer((v) => !v)}
+          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#232336]/55 transition-colors"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <History className="w-4 h-4 text-[#8fc7ff] shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold text-white">
+                Son Kaydedilen Liste (Hafıza)
+              </div>
+              <div className="text-[11.5px] text-[#6c7293] truncate">
+                {savedList
+                  ? `${savedList.savedAtLabel} tarihinde kaydedildi · ${savedList.players.length} oyuncu · ${formatGhostAmount(savedList.players.reduce((s, p) => s + p.amount, 0))}`
+                  : 'Henüz kayıtlı liste yok. Liste oluşturunca kaydedip sonraki Excel yüklemesinde otomatik karşılaştırabilirsiniz.'}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {savedList && (
+              <span className="hidden sm:inline-flex px-2.5 py-1 rounded-md bg-[#3699ff]/15 text-[#8fc7ff] text-[11px] font-semibold tabular-nums">
+                {savedList.players.length} oyuncu
+              </span>
+            )}
+            {showSavedDrawer ? (
+              <ChevronUp className="w-4 h-4 text-[#9899ac]" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-[#9899ac]" />
+            )}
+          </div>
+        </button>
+
+        {showSavedDrawer && (
+          <div className="px-5 pb-5 pt-3 border-t border-[#2b2b40] space-y-3">
+            {!savedList ? (
+              <div className="text-[12.5px] text-[#6c7293] py-2">
+                Şu an hafızada kayıtlı bir çekip gelmeyenler listesi bulunmuyor.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[12px] text-[#9899ac] tabular-nums">
+                    Son kayıt: <strong className="text-white">{savedList.savedAtLabel}</strong> ·
+                    Toplam:{' '}
+                    <strong className="text-white">
+                      {formatGhostAmount(savedList.players.reduce((s, p) => s + p.amount, 0))}
+                    </strong>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleLoadSavedToInput}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-[#3699ff]/15 text-[#8fc7ff] border border-[#3699ff]/30 hover:bg-[#3699ff]/25 transition-colors"
+                    >
+                      1. Kutuya Yükle
+                    </button>
+                    {savedList.rawText && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyRich('saved-raw', savedList.rawText)}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-[#2b2b40] text-white hover:bg-[#35354f] transition-colors"
+                      >
+                        {copiedId === 'saved-raw' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#5ce1da]" />
+                            Kopyalandı
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Metni Kopyala
+                          </>
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleDeleteSavedList}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-[#151521] border border-[#323248] text-[#ff8795] hover:bg-[#e03e52]/15 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Kaydı Sil
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-[300px] overflow-y-auto rounded-xl bg-[#151521] border border-[#2b2b40] divide-y divide-[#2b2b40]">
+                  {savedList.players.map((p) => {
+                    const pLink = safeHttpUrl(p.profileUrl);
+                    return (
+                      <div
+                        key={p.key}
+                        className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px]"
+                      >
+                        <div className="min-w-0 truncate">
+                          {pLink ? (
+                            <a
+                              href={pLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-semibold text-[#8fc7ff] hover:underline"
+                            >
+                              {p.username}
+                            </a>
+                          ) : (
+                            <span className="font-semibold text-white">{p.username}</span>
+                          )}
+                          {p.fullName && (
+                            <span className="text-[#9899ac]"> — {p.fullName}</span>
+                          )}
+                          <span className="ml-2 text-[11px] text-[#6c7293]">
+                            {p.rep ? `@${p.rep}` : 'Temsilcisiz'}
+                          </span>
+                        </div>
+                        <span className="font-semibold text-[#e8eaf0] tabular-nums shrink-0">
+                          {formatGhostAmount(p.amount)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

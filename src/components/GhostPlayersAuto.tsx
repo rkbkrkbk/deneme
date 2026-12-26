@@ -40,6 +40,7 @@ import {
   GhostAutoMatch,
   GhostAutoStatus,
   matchGhostsWithTransactions,
+  sortKeptByWithdrawDateDesc,
 } from '../lib/ghostAutoMatcher';
 import {
   formatGwAmount,
@@ -235,7 +236,7 @@ export function GhostPlayersAuto() {
       setter: React.Dispatch<React.SetStateAction<string>>
     ) => {
       const html = e.clipboardData.getData('text/html');
-      if (!html || !html.includes('<a ')) return;
+      if (!html || !/<a\s/i.test(html)) return;
       e.preventDefault();
       const converted = convertHtmlPasteToText(html);
       const target = e.currentTarget;
@@ -300,16 +301,9 @@ export function GhostPlayersAuto() {
     [newBatchParsed, newBatchDate]
   );
 
-  // Final list = kept existing players + optional new batch players
+  // Final list = new batch (top) + kept existing sorted newest -> oldest withdrawal date
   const finalPlayers: GhostPlayer[] = useMemo(
-    () => [
-      ...keptMatches.map((m) => ({
-        ...m.player,
-        status: 'waiting' as const,
-        isNewBatch: false,
-      })),
-      ...newBatchPlayers,
-    ],
+    () => [...newBatchPlayers, ...sortKeptByWithdrawDateDesc(keptMatches)],
     [keptMatches, newBatchPlayers]
   );
 
@@ -371,17 +365,18 @@ export function GhostPlayersAuto() {
         repMap.set(key, { display: p.rep.trim(), list: [p], total: p.amount });
       }
     }
+    // Preserve newest-to-oldest order (finalPlayers is already sorted newest -> oldest)
     const groups = Array.from(repMap.values())
       .map((entry) => ({
         rep: entry.display,
-        list: entry.list.sort((a, b) => b.amount - a.amount),
+        list: entry.list,
         total: entry.total,
       }))
       .sort((a, b) => a.rep.localeCompare(b.rep, 'tr-TR'));
     if (unassigned.length > 0) {
       groups.push({
         rep: '',
-        list: unassigned.sort((a, b) => b.amount - a.amount),
+        list: unassigned,
         total: unassigned.reduce((s, p) => s + p.amount, 0),
       });
     }
@@ -907,6 +902,12 @@ export function GhostPlayersAuto() {
               {newBatchParsed && newBatchParsed.players.length > 0 && (
                 <span className="px-2.5 py-1 rounded-md bg-[#c97600]/20 text-[#ffd073] text-[11px] font-semibold tabular-nums shrink-0">
                   +{newBatchParsed.players.length} yeni
+                  {newBatchParsed.players.filter((p) => safeHttpUrl(p.profileUrl)).length > 0 && (
+                    <span className="text-[#5ce1da]">
+                      {' '}
+                      · {newBatchParsed.players.filter((p) => safeHttpUrl(p.profileUrl)).length} linkli
+                    </span>
+                  )}
                 </span>
               )}
             </button>

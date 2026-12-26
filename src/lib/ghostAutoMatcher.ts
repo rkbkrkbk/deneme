@@ -338,7 +338,7 @@ function formatFirmPlayerHtml(p: GhostPlayer): string {
  * Sorts kept existing players by latest withdrawal date DESC (newest at top, oldest at bottom).
  * Players without a withdrawal timestamp in the uploaded files stay at the bottom in their original list order.
  */
-function sortKeptByWithdrawDateDesc(keptMatches: GhostAutoMatch[]): GhostPlayer[] {
+export function sortKeptByWithdrawDateDesc(keptMatches: GhostAutoMatch[]): GhostPlayer[] {
   return keptMatches
     .map((m, idx) => ({
       player: { ...m.player, status: 'waiting' as const, isNewBatch: false },
@@ -375,15 +375,12 @@ function groupByRepForReport(players: GhostPlayer[]) {
     }
   }
 
+  // Keep chronological order (newest -> oldest) inside every representative group
   const sortedReps = Array.from(repMap.values())
-    .map((entry): [string, GhostPlayer[]] => [
-      entry.display,
-      entry.list.sort((a, b) => b.amount - a.amount),
-    ])
+    .map((entry): [string, GhostPlayer[]] => [entry.display, entry.list])
     .sort((a, b) => a[0].localeCompare(b[0], 'tr-TR'));
 
-  const sortedUnassigned = unassigned.sort((a, b) => b.amount - a.amount);
-  return { sortedReps, sortedUnassigned };
+  return { sortedReps, sortedUnassigned: unassigned };
 }
 
 /**

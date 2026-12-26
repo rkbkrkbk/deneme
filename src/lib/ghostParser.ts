@@ -62,7 +62,9 @@ export function convertHtmlPasteToText(html: string): string {
     if (tag === 'STYLE' || tag === 'SCRIPT') return '';
 
     if (tag === 'A') {
-      const href = safeHttpUrl(el.getAttribute('href') ?? undefined);
+      const rawHref =
+        el.getAttribute('href') ?? el.getAttribute('data-stringify-link') ?? undefined;
+      const href = safeHttpUrl(rawHref);
       const label = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
       if (href && label && !/^@/.test(label)) {
         return `[${label}](${href})`;
@@ -357,7 +359,7 @@ export function parseGhostList(rawText: string): GhostParseResult {
       .replace(/\s*[\u{1F100}-\u{1FAFF}\u2300-\u23FF\u2600-\u27BF\uFE0F\u200D]+\s*(?=(?:[öo]deniyor|[öo]dendi|@))/giu, ' ')
       .trim();
 
-    // Extract inline markdown [label](url) or Slack <url|label> links first
+    // Extract inline markdown [label](url), Slack <url|label>, plain export (url), or bare https:// url
     let foundUrl: string | undefined;
     let workingLine = cleanPlayerLine.replace(
       /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
@@ -377,6 +379,36 @@ export function parseGhostList(rawText: string): GhostParseResult {
           foundUrl = cleanUrl;
         }
         return label;
+      }
+    );
+    workingLine = workingLine.replace(
+      /<(https?:\/\/[^>\s]+)>/g,
+      (_, url: string) => {
+        const cleanUrl = safeHttpUrl(url);
+        if (cleanUrl && !foundUrl) {
+          foundUrl = cleanUrl;
+        }
+        return '';
+      }
+    );
+    workingLine = workingLine.replace(
+      /\s*\((https?:\/\/[^\s)]+)\)/g,
+      (_, url: string) => {
+        const cleanUrl = safeHttpUrl(url);
+        if (cleanUrl && !foundUrl) {
+          foundUrl = cleanUrl;
+        }
+        return '';
+      }
+    );
+    workingLine = workingLine.replace(
+      /\s*(https?:\/\/[^\s]+)/g,
+      (_, url: string) => {
+        const cleanUrl = safeHttpUrl(url.replace(/[.,;]+$/, ''));
+        if (cleanUrl && !foundUrl) {
+          foundUrl = cleanUrl;
+        }
+        return '';
       }
     );
 
@@ -477,10 +509,7 @@ export function parseGhostList(rawText: string): GhostParseResult {
       const canonical = repCanonical.get(repKey) ?? p.rep;
       if (!repCanonical.has(repKey)) repCanonical.set(repKey, canonical);
       return canonical === p.rep ? p : { ...p, rep: canonical };
-    })
-    .sort(
-      (a, b) => b.amount - a.amount || a.username.localeCompare(b.username, 'tr-TR')
-    );
+    });
 
   return { players, duplicatesRemoved, skippedLines };
 }
@@ -530,11 +559,11 @@ function statusBadgeText(status: GhostStatus): string {
 }
 
 export function buildRepText(repName: string, players: GhostPlayer[]): string {
-  const sorted = [...players].sort((a, b) => b.amount - a.amount);
-  const total = sorted.reduce((s, p) => s + p.amount, 0);
+  const ordered = [...players];
+  const total = ordered.reduce((s, p) => s + p.amount, 0);
   const heading = repName ? `👤 @${repName}` : '⚠️ TEMSİLCİSİ OLMAYANLAR';
-  const lines = [`${heading} (${sorted.length} kişi · ${formatGhostAmount(total)})`];
-  for (const p of sorted) {
+  const lines = [`${heading} (${ordered.length} kişi · ${formatGhostAmount(total)})`];
+  for (const p of ordered) {
     const payLabel = p.payStatus === 'paying' ? '⏳ ödeniyor' : 'ödendi';
     const tag = p.extraTag ? ` · ${p.extraTag}` : '';
     const newMark = p.isNewBatch ? ' 🆕 [YENİ]' : '';
@@ -549,14 +578,14 @@ export function buildRepText(repName: string, players: GhostPlayer[]): string {
 }
 
 export function buildRepHtml(repName: string, players: GhostPlayer[]): string {
-  const sorted = [...players].sort((a, b) => b.amount - a.amount);
-  const total = sorted.reduce((s, p) => s + p.amount, 0);
+  const ordered = [...players];
+  const total = ordered.reduce((s, p) => s + p.amount, 0);
   const heading = repName ? `👤 @${repName}` : '⚠️ TEMSİLCİSİ OLMAYANLAR';
   const lines = [
-    `<p><strong>${escapeHtml(heading)}</strong> (${sorted.length} kişi · ${escapeHtml(formatGhostAmount(total))})</p>`,
+    `<p><strong>${escapeHtml(heading)}</strong> (${ordered.length} kişi · ${escapeHtml(formatGhostAmount(total))})</p>`,
     '<ul>',
   ];
-  for (const p of sorted) {
+  for (const p of ordered) {
     const payLabel = p.payStatus === 'paying' ? '⏳ ödeniyor' : 'ödendi';
     const tag = p.extraTag ? ` · ${escapeHtml(p.extraTag)}` : '';
     const newMark = p.isNewBatch ? ' <strong>🆕 [YENİ]</strong>' : '';

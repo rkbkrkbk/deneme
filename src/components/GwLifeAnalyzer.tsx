@@ -42,15 +42,13 @@ import {
   downloadGwLifeRecommendedXlsx,
   GwLifeConfig,
   GwLifePlayerAnalysis,
-  GwLifeSegment,
   GwLifeTrend,
-  LIFE_SEGMENT_LABELS,
   prepareGwLifeData,
   TREND_LABELS,
 } from '../lib/gwLifeAnalyzer';
 import { foldAscii } from '../lib/ghostParser';
 
-const STORAGE_KEY = 'gw_life_config_v1';
+const STORAGE_KEY = 'gw_life_config_v2';
 
 type LifeTabFilter =
   | 'eligible'
@@ -58,6 +56,7 @@ type LifeTabFilter =
   | 'falling'
   | 'comeback'
   | 'serial'
+  | 'gap30'
   | 'last_wd'
   | 'life_winner'
   | 'active_all'
@@ -133,49 +132,28 @@ function getKindBadge(kind: GwParsedFile['meta']['detectedKind']) {
   );
 }
 
-function getTrendBadgeStyle(trend: GwLifeTrend): string {
+function getTrendColorClass(trend: GwLifeTrend): string {
   switch (trend) {
     case 'rising':
-      return 'bg-[#11877b]/20 text-[#5ce1da] border border-[#11877b]/35';
+      return 'text-[#5ce1da]';
     case 'falling':
-      return 'bg-[#ffa800]/18 text-[#ffc554] border border-[#ffa800]/35';
+      return 'text-[#ffc554]';
     case 'comeback':
-      return 'bg-[#8950fc]/20 text-[#c3a3ff] border border-[#8950fc]/35';
+      return 'text-[#c3a3ff]';
     case 'new':
-      return 'bg-[#3699ff]/18 text-[#8fc7ff] border border-[#3699ff]/30';
+      return 'text-[#8fc7ff]';
     case 'dormant':
-      return 'bg-[#6c7293]/20 text-[#b5b5c3] border border-[#6c7293]/35';
+      return 'text-[#8e90a6]';
     case 'steady':
     default:
-      return 'bg-[#2b2b40] text-[#b5b5c3] border border-[#3a3a54]';
+      return 'text-[#9899ac]';
   }
 }
 
-function getSegmentStyle(tag: GwLifeSegment): string {
-  switch (tag) {
-    case 'period_last_wd':
-    case 'after_period_wd':
-      return 'bg-[#e03e52]/18 text-[#ff8795] border border-[#e03e52]/30';
-    case 'life_winner':
-    case 'period_winner':
-      return 'bg-[#6c7293]/20 text-[#b5b5c3] border border-[#6c7293]/30';
-    case 'high_wd_ratio':
-      return 'bg-[#ffa800]/15 text-[#ffc554] border border-[#ffa800]/30';
-    case 'single_dep_wd':
-      return 'bg-[#e03e52]/12 text-[#ff9ea9] border border-[#e03e52]/25';
-    case 'single_dep_no_wd':
-      return 'bg-[#8950fc]/18 text-[#c3a3ff] border border-[#8950fc]/30';
-    case 'serial_period':
-      return 'bg-[#1bc5bd]/18 text-[#5ce1da] border border-[#1bc5bd]/30';
-    case 'life_vip_loss':
-      return 'bg-[#f64e60]/18 text-[#ff9aa4] border border-[#f64e60]/30';
-    case 'falling_regular':
-      return 'bg-[#ffa800]/16 text-[#ffd073] border border-[#ffa800]/30';
-    case 'comeback_player':
-      return 'bg-[#8950fc]/20 text-[#d0b8ff] border border-[#8950fc]/35';
-    case 'inactive_high_life':
-      return 'bg-[#3699ff]/18 text-[#8fc7ff] border border-[#3699ff]/30';
-  }
+function getWithdrawBarColor(ratioPct: number): string {
+  if (ratioPct >= 100) return 'bg-[#e03e52]';
+  if (ratioPct >= 70) return 'bg-[#ffa800]';
+  return 'bg-[#1bc5bd]';
 }
 
 interface NumberInputProps {
@@ -228,6 +206,163 @@ function ConfigNumberField({
       </div>
       {hint && <span className="block text-[10px] text-[#6c7293] mt-1 leading-tight">{hint}</span>}
     </label>
+  );
+}
+
+/**
+ * Clean 12-month bar chart showing full Turkish month names (Ocak, Şubat, ..., Aralık).
+ * Hovering or clicking any month reveals exact deposit/withdraw/net figures cleanly below.
+ */
+function Monthly12Chart({ p }: { p: GwLifePlayerAnalysis }) {
+  const months = p.monthly12;
+  const defaultActiveIdx = useMemo(() => {
+    for (let i = months.length - 1; i >= 0; i--) {
+      if (months[i].deposit > 0 || months[i].withdraw > 0) return i;
+    }
+    return months.length - 1;
+  }, [months]);
+
+  const [focusedIdx, setFocusedIdx] = useState<number>(defaultActiveIdx);
+
+  useEffect(() => {
+    setFocusedIdx(defaultActiveIdx);
+  }, [p.userKey, defaultActiveIdx]);
+
+  const maxVal = Math.max(1, ...months.map((m) => Math.max(m.deposit, m.withdraw)));
+  const activeMonth = months[focusedIdx] ?? months[months.length - 1];
+  const activeYear = activeMonth ? activeMonth.monthKey.slice(0, 4) : '';
+  const activeCount = months.filter((m) => m.deposit > 0 || m.withdraw > 0).length;
+
+  return (
+    <div className="rounded-xl bg-[#1e1e2d] border border-[#2b2b40] p-4 flex flex-col justify-between gap-3 h-full">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[12px] font-semibold text-white">
+            Aylık Hareket (Son 12 Ay)
+          </div>
+          <div className="text-[11px] text-[#6c7293]">
+            Son 12 ayın <span className="text-[#d1d3e0] font-medium">{activeCount}</span> ayında işlem yapmış · bir aya tıklayın
+          </div>
+        </div>
+        <div className="flex items-center gap-3 text-[11px] text-[#9899ac]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#1bc5bd]" />
+            Yatırım
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#e03e52]" />
+            Çekim
+          </span>
+        </div>
+      </div>
+
+      {/* 12 Full-Name Month Columns */}
+      <div className="overflow-x-auto pb-1">
+        <div className="grid grid-cols-12 gap-1.5 min-w-[540px] h-[156px] items-end pt-3 px-1 border-b border-[#2b2b40]">
+          {months.map((m, idx) => {
+            const hasActivity = m.deposit > 0 || m.withdraw > 0;
+            const depPct = m.deposit > 0 ? Math.max(6, Math.round((m.deposit / maxVal) * 100)) : 0;
+            const wdPct = m.withdraw > 0 ? Math.max(6, Math.round((m.withdraw / maxVal) * 100)) : 0;
+            const isSelected = idx === focusedIdx;
+            const topAmt = hasActivity ? formatCompactTl(Math.max(m.deposit, m.withdraw)) : '';
+
+            return (
+              <button
+                key={m.monthKey}
+                type="button"
+                onMouseEnter={() => setFocusedIdx(idx)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFocusedIdx(idx);
+                }}
+                className={`h-full flex flex-col justify-end items-center gap-1 rounded-t-lg px-0.5 pb-1.5 transition-colors ${
+                  isSelected ? 'bg-[#3699ff]/12' : 'hover:bg-[#2b2b40]/50'
+                }`}
+              >
+                <span
+                  className={`text-[9px] tabular-nums leading-none h-3 ${
+                    isSelected ? 'text-white font-semibold' : 'text-[#6c7293]'
+                  }`}
+                >
+                  {topAmt}
+                </span>
+
+                <div className="w-full flex-1 flex items-end justify-center gap-0.5 min-h-[70px]">
+                  {hasActivity ? (
+                    <>
+                      <div
+                        className={`w-2.5 rounded-t-sm transition-all ${
+                          isSelected ? 'bg-[#5ce1da]' : 'bg-[#1bc5bd]/85'
+                        }`}
+                        style={{ height: `${depPct}%` }}
+                      />
+                      <div
+                        className={`w-2.5 rounded-t-sm transition-all ${
+                          isSelected ? 'bg-[#ff8795]' : 'bg-[#e03e52]/85'
+                        }`}
+                        style={{ height: `${wdPct}%` }}
+                      />
+                    </>
+                  ) : (
+                    <span className="w-3 h-[2px] rounded-full bg-[#323248] mb-0.5" />
+                  )}
+                </div>
+
+                <span
+                  className={`text-[10px] leading-tight whitespace-nowrap ${
+                    isSelected
+                      ? 'text-[#8fc7ff] font-semibold'
+                      : hasActivity
+                        ? 'text-[#d1d3e0]'
+                        : 'text-[#565674]'
+                  }`}
+                >
+                  {m.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Focused Month Detail Strip */}
+      {activeMonth && (
+        <div className="rounded-lg bg-[#151521] border border-[#2b2b40] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums">
+          <div className="font-semibold text-white">
+            {activeMonth.label} {activeYear}
+          </div>
+          {activeMonth.deposit > 0 || activeMonth.withdraw > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="text-[#9899ac]">
+                Yatırım:{' '}
+                <strong className="text-[#5ce1da]">
+                  {formatGwAmount(activeMonth.deposit)} TL
+                </strong>{' '}
+                <span className="text-[11px] text-[#6c7293]">({activeMonth.depositCount} kez)</span>
+              </span>
+              <span className="text-[#9899ac]">
+                Çekim:{' '}
+                <strong className="text-[#ff8795]">
+                  {formatGwAmount(activeMonth.withdraw)} TL
+                </strong>{' '}
+                <span className="text-[11px] text-[#6c7293]">({activeMonth.withdrawCount} kez)</span>
+              </span>
+              <span
+                className={`font-semibold ${
+                  activeMonth.netLoss >= 0 ? 'text-white' : 'text-[#ffc554]'
+                }`}
+              >
+                {activeMonth.netLoss >= 0
+                  ? `${formatGwAmount(activeMonth.netLoss)} TL kayıp`
+                  : `+${formatGwAmount(Math.abs(activeMonth.netLoss))} TL kâr`}
+              </span>
+            </div>
+          ) : (
+            <span className="text-[#6c7293]">Bu ayda işlem yapmamış.</span>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -295,13 +430,11 @@ export function GwLifeAnalyzer() {
     return arr;
   }, [file1, file2]);
 
-  // Step 1: merge & group once per uploaded file set
   const prepared = useMemo(() => {
     if (parsedFiles.length === 0) return null;
     return prepareGwLifeData(parsedFiles);
   }, [parsedFiles]);
 
-  // Initialize or re-clamp Focus Date Range whenever uploaded data span changes
   useEffect(() => {
     if (!prepared || !prepared.dataStartIso || !prepared.dataEndIso) {
       setRangeStart('');
@@ -343,7 +476,6 @@ export function GwLifeAnalyzer() {
     return clamped < effectiveStart ? effectiveStart : clamped;
   }, [prepared, rangeEnd, effectiveStart]);
 
-  // Step 2: fast O(N) re-computation on Focus Date Range / Config change
   const analysis = useMemo(() => {
     if (!prepared || !effectiveStart || !effectiveEnd) return null;
     return analyzeGwLife(prepared, effectiveStart, effectiveEnd, config);
@@ -373,7 +505,8 @@ export function GwLifeAnalyzer() {
       high: analysis.summary.highPriorityCount,
       falling: analysis.summary.fallingRegularCount,
       comeback: analysis.summary.comebackCount,
-      serial: active.filter((p) => p.periodIsSerial).length,
+      serial: active.filter((p) => p.isSerialPlayer).length,
+      gap30: active.filter((p) => p.gap30PlusCount >= 1).length,
       last_wd: analysis.summary.blockedPeriodLastWdCount,
       life_winner: analysis.summary.blockedLifeWinnerCount,
       active_all: analysis.summary.activeInPeriodCount,
@@ -392,9 +525,7 @@ export function GwLifeAnalyzer() {
         if (!hay.includes(q)) return false;
       }
 
-      if (tabFilter === 'inactive_life') {
-        return !p.isActiveInPeriod;
-      }
+      if (tabFilter === 'inactive_life') return !p.isActiveInPeriod;
       if (!p.isActiveInPeriod) return false;
 
       switch (tabFilter) {
@@ -407,7 +538,9 @@ export function GwLifeAnalyzer() {
         case 'comeback':
           return p.trend === 'comeback';
         case 'serial':
-          return p.periodIsSerial;
+          return p.isSerialPlayer;
+        case 'gap30':
+          return p.gap30PlusCount >= 1;
         case 'last_wd':
           return p.lifeLastTxType === 'Withdraw';
         case 'life_winner':
@@ -528,16 +661,19 @@ export function GwLifeAnalyzer() {
     setVisibleLimit(50);
   }, []);
 
-  const handleSelectTab = useCallback((next: LifeTabFilter) => {
-    setTabFilter(next);
-    setVisibleLimit(50);
-    setExpandedKey(null);
-    if (next === 'inactive_life') {
-      setSortKey('life_loss');
-    } else if (tabFilter === 'inactive_life' && sortKey === 'life_loss') {
-      setSortKey('priority');
-    }
-  }, [tabFilter, sortKey]);
+  const handleSelectTab = useCallback(
+    (next: LifeTabFilter) => {
+      setTabFilter(next);
+      setVisibleLimit(50);
+      setExpandedKey(null);
+      if (next === 'inactive_life') {
+        setSortKey('life_loss');
+      } else if (tabFilter === 'inactive_life' && sortKey === 'life_loss') {
+        setSortKey('priority');
+      }
+    },
+    [tabFilter, sortKey]
+  );
 
   const renderUploadSlot = (
     slot: 1 | 2,
@@ -652,93 +788,11 @@ export function GwLifeAnalyzer() {
     );
   };
 
-  const renderMonthlyChart = (p: GwLifePlayerAnalysis) => {
-    if (p.monthly.length === 0) {
-      return <div className="text-[12px] text-[#6c7293]">Aylık veri yok.</div>;
-    }
-    const maxVal = Math.max(
-      1,
-      ...p.monthly.map((m) => Math.max(m.deposit, m.withdraw))
-    );
-    const months = p.monthly.slice(-12);
-
-    return (
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between text-[10px] text-[#9899ac]">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-sm bg-[#1bc5bd]" />
-              Yatırım
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-sm bg-[#e03e52]" />
-              Çekim
-            </span>
-          </div>
-          <span className="text-[#6c7293] tabular-nums">{months.length} ay</span>
-        </div>
-
-        <div className="h-[126px] flex items-end gap-1.5 px-1 pt-2 pb-1 rounded-lg bg-[#1e1e2d] border border-[#2b2b40] overflow-x-auto">
-          {months.map((m) => {
-            const depPct = m.deposit > 0 ? Math.max(5, Math.round((m.deposit / maxVal) * 100)) : 0;
-            const wdPct = m.withdraw > 0 ? Math.max(5, Math.round((m.withdraw / maxVal) * 100)) : 0;
-            const tooltip = `${m.label}\nYatırım: ${formatGwAmount(m.deposit)} TL (${m.depositCount} kez)\nÇekim: ${formatGwAmount(m.withdraw)} TL (${m.withdrawCount} kez)\nNet: ${m.netLoss >= 0 ? `-${formatGwAmount(m.netLoss)}` : `+${formatGwAmount(Math.abs(m.netLoss))}`} TL`;
-            return (
-              <div
-                key={m.monthKey}
-                title={tooltip}
-                className="flex-1 min-w-[26px] h-full flex flex-col justify-end items-center gap-1 group"
-              >
-                <div className="w-full flex-1 flex items-end justify-center gap-0.5 px-0.5">
-                  <div
-                    className="w-1/2 max-w-[10px] rounded-t-sm bg-[#1bc5bd] group-hover:bg-[#5ce1da] transition-colors"
-                    style={{ height: `${depPct}%` }}
-                  />
-                  <div
-                    className="w-1/2 max-w-[10px] rounded-t-sm bg-[#e03e52] group-hover:bg-[#ff8795] transition-colors"
-                    style={{ height: `${wdPct}%` }}
-                  />
-                </div>
-                <span className="text-[9px] text-[#8e90a6] group-hover:text-white whitespace-nowrap leading-none tabular-nums">
-                  {m.label}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="max-h-[108px] overflow-y-auto pr-1 space-y-1">
-          {[...months].reverse().map((m) => (
-            <div
-              key={m.monthKey}
-              className="flex items-center justify-between text-[11px] tabular-nums px-2 py-1 rounded bg-[#1e1e2d]/70"
-            >
-              <span className="text-[#9899ac] font-medium">{m.label}</span>
-              <span className="text-[#d1d3e0]">
-                <span className="text-[#5ce1da]">{formatCompactTl(m.deposit)}</span>
-                {' / '}
-                <span className="text-[#ff8795]">{formatCompactTl(m.withdraw)}</span>
-              </span>
-              <span
-                className={`font-semibold min-w-[68px] text-right ${
-                  m.netLoss >= 0 ? 'text-white' : 'text-[#ffc554]'
-                }`}
-              >
-                {m.netLoss >= 0
-                  ? `${formatCompactTl(m.netLoss)} kayıp`
-                  : `+${formatCompactTl(Math.abs(m.netLoss))} kâr`}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  };
-
   const renderPlayerRow = (p: GwLifePlayerAnalysis) => {
     const isExpanded = expandedKey === p.userKey;
     const isBlocked = p.recommendedBonus === 0;
     const isLastWithdraw = p.lifeLastTxType === 'Withdraw';
+    const clampedRatio = Math.max(0, Math.min(100, Math.round(p.lifeWithdrawRatioPct)));
 
     return (
       <div
@@ -747,16 +801,17 @@ export function GwLifeAnalyzer() {
           isExpanded ? 'bg-[#1a1a29]' : 'hover:bg-[#232336]/60'
         }`}
       >
+        {/* Clean, Scannable Summary Row */}
         <button
           type="button"
           onClick={() => setExpandedKey(isExpanded ? null : p.userKey)}
           className="w-full text-left px-4 py-3.5 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center"
         >
-          {/* Player, Agent & Behavior */}
+          {/* 1. Player & Agent */}
           <div className="lg:col-span-3 min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
               <span
-                className={`w-7 h-7 rounded-md text-[11px] font-bold tabular-nums inline-flex items-center justify-center shrink-0 ${
+                className={`w-8 h-8 rounded-lg text-[11px] font-bold tabular-nums inline-flex items-center justify-center shrink-0 ${
                   !p.isActiveInPeriod
                     ? 'bg-[#6c7293]/20 text-[#9899ac]'
                     : p.tier === 'high'
@@ -792,142 +847,136 @@ export function GwLifeAnalyzer() {
                         );
                       }
                     }}
-                    className={`inline-flex items-center justify-center w-6 h-6 rounded-md shrink-0 transition-colors cursor-pointer ${
+                    className={`inline-flex items-center justify-center w-5 h-5 rounded shrink-0 transition-colors cursor-pointer ${
                       copiedUserKey === p.userKey
                         ? 'bg-[#11877b]/25 text-[#5ce1da]'
                         : 'text-[#6c7293] hover:text-white hover:bg-[#3699ff]/20'
                     }`}
                   >
                     {copiedUserKey === p.userKey ? (
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3 h-3" />
                     ) : (
-                      <Copy className="w-3.5 h-3.5" />
+                      <Copy className="w-3 h-3" />
                     )}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-[#6c7293] truncate">
-                  <span className="truncate">
-                    {p.primaryAgent === 'Atanmamış' ? 'Temsilci yok' : `@${p.primaryAgent}`}
-                  </span>
+                  <span>{p.primaryAgent === 'Atanmamış' ? 'Temsilci yok' : `@${p.primaryAgent}`}</span>
                   <span>·</span>
-                  <span className="text-[#9899ac] truncate">{p.behaviorLabel}</span>
+                  <span className={`font-medium ${p.isSerialPlayer ? 'text-[#5ce1da]' : 'text-[#9899ac]'}`}>
+                    {p.behaviorLabel}
+                  </span>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Selected Period Metrics */}
-          <div className="lg:col-span-3 tabular-nums">
+          {/* 2. Selected Period — Balanced YT / WD / Net */}
+          <div className="lg:col-span-2 tabular-nums">
+            <div className="text-[10px] text-[#6c7293] mb-0.5 lg:hidden">Seçili Dönem</div>
             {p.isActiveInPeriod ? (
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <div className="text-[10px] text-[#6c7293] lg:hidden">Dönem YT</div>
-                  <div className="text-[12px] font-semibold text-[#5ce1da]">
+              <div className="space-y-0.5 text-[11px] leading-snug max-w-[180px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#6c7293]">YT</span>
+                  <span className="font-semibold text-[#5ce1da]">
                     {formatGwAmount(p.periodDeposit)}
-                  </div>
-                  <div className="text-[10px] text-[#6c7293]">{p.periodDepositCount} YT</div>
+                    <span className="text-[10px] font-normal text-[#6c7293] ml-1">({p.periodDepositCount})</span>
+                  </span>
                 </div>
-                <div>
-                  <div className="text-[10px] text-[#6c7293] lg:hidden">Dönem WD</div>
-                  <div
-                    className={`text-[12px] font-semibold ${
-                      p.periodWithdraw > 0 ? 'text-[#ff8795]' : 'text-[#6c7293]'
-                    }`}
-                  >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#6c7293]">WD</span>
+                  <span className={`font-semibold ${p.periodWithdraw > 0 ? 'text-[#ff8795]' : 'text-[#6c7293]'}`}>
                     {formatGwAmount(p.periodWithdraw)}
-                  </div>
-                  <div className="text-[10px] text-[#6c7293]">{p.periodWithdrawCount} WD</div>
+                    <span className="text-[10px] font-normal text-[#6c7293] ml-1">({p.periodWithdrawCount})</span>
+                  </span>
                 </div>
-                <div>
-                  <div className="text-[10px] text-[#6c7293] lg:hidden">Dönem Net</div>
-                  <div
-                    className={`text-[12px] font-bold ${
-                      p.periodNetLoss > 0 ? 'text-white' : 'text-[#ffc554]'
-                    }`}
-                  >
-                    {p.periodNetLoss > 0
+                <div className="flex items-center justify-between gap-2 border-t border-[#2b2b40] pt-0.5">
+                  <span className="text-[#6c7293]">Net</span>
+                  <span className={`font-semibold ${p.periodNetLoss >= 0 ? 'text-white' : 'text-[#ffc554]'}`}>
+                    {p.periodNetLoss >= 0
                       ? formatGwAmount(p.periodNetLoss)
                       : `+${formatGwAmount(Math.abs(p.periodNetLoss))}`}
-                  </div>
-                  <div className="text-[10px] text-[#6c7293]">
-                    {p.periodNetLoss > 0 ? 'kayıp' : 'kârda'}
-                  </div>
+                  </span>
                 </div>
               </div>
             ) : (
-              <div className="text-[11px] text-[#6c7293] italic">
-                Seçili tarihlerde işlem yok
-                {p.lifeDaysSinceLastDeposit !== null && (
-                  <span className="not-italic block text-[10px] text-[#8e90a6]">
-                    En son {p.lifeDaysSinceLastDeposit} gün önce yatırmış
-                  </span>
-                )}
-              </div>
+              <div className="text-[11px] text-[#6c7293]">Bu dönemde yok</div>
             )}
           </div>
 
-          {/* Life (All Time) Metrics */}
-          <div className="lg:col-span-3 grid grid-cols-3 gap-2 tabular-nums lg:border-l lg:border-[#2b2b40] lg:pl-3">
-            <div>
-              <div className="text-[10px] text-[#6c7293] lg:hidden">Life YT</div>
-              <div className="text-[12px] font-semibold text-[#8fc7ff]">
-                {formatGwAmount(p.lifeDeposit)}
+          {/* 3. Life (All Time) — Balanced YT / WD / Net + ratio bar */}
+          <div className="lg:col-span-3 tabular-nums lg:border-l lg:border-[#2b2b40] lg:pl-3">
+            <div className="text-[10px] text-[#6c7293] mb-0.5 lg:hidden">Tüm Zamanlar (Life)</div>
+            <div className="space-y-0.5 text-[11px] leading-snug max-w-[230px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#6c7293]">YT</span>
+                <span className="font-semibold text-[#8fc7ff]">
+                  {formatGwAmount(p.lifeDeposit)}
+                  <span className="text-[10px] font-normal text-[#6c7293] ml-1">({p.lifeDepositCount})</span>
+                </span>
               </div>
-              <div className="text-[10px] text-[#6c7293]">{p.lifeDepositCount} YT</div>
-            </div>
-            <div>
-              <div className="text-[10px] text-[#6c7293] lg:hidden">Life WD</div>
-              <div
-                className={`text-[12px] font-semibold ${
-                  p.lifeWithdraw > 0 ? 'text-[#ff9ea9]' : 'text-[#6c7293]'
-                }`}
-              >
-                {formatGwAmount(p.lifeWithdraw)}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#6c7293]">WD</span>
+                <span className={`font-semibold ${p.lifeWithdraw > 0 ? 'text-[#ff9ea9]' : 'text-[#6c7293]'}`}>
+                  {formatGwAmount(p.lifeWithdraw)}
+                  <span className="text-[10px] font-normal text-[#6c7293] ml-1">({p.lifeWithdrawCount})</span>
+                </span>
               </div>
-              <div className="text-[10px] text-[#6c7293]">%{Math.round(p.lifeWithdrawRatioPct)}</div>
-            </div>
-            <div>
-              <div className="text-[10px] text-[#6c7293] lg:hidden">Life Net</div>
-              <div
-                className={`text-[12px] font-bold ${
-                  p.lifeNetLoss > 0 ? 'text-white' : 'text-[#ffc554]'
-                }`}
-              >
-                {p.lifeNetLoss > 0
-                  ? formatGwAmount(p.lifeNetLoss)
-                  : `+${formatGwAmount(Math.abs(p.lifeNetLoss))}`}
+              <div className="flex items-center justify-between gap-2 border-t border-[#2b2b40] pt-0.5">
+                <span className="text-[#6c7293]">Net</span>
+                <span className={`font-semibold ${p.lifeNetLoss >= 0 ? 'text-white' : 'text-[#ffc554]'}`}>
+                  {p.lifeNetLoss >= 0
+                    ? formatGwAmount(p.lifeNetLoss)
+                    : `+${formatGwAmount(Math.abs(p.lifeNetLoss))}`}
+                  <span className="text-[10px] font-normal text-[#8e90a6] ml-1">
+                    · %{Math.round(p.lifeWithdrawRatioPct)}
+                  </span>
+                </span>
               </div>
-              <div className="text-[10px] text-[#6c7293]">
-                {p.lifeNetLoss > 0 ? 'kayıp' : 'kârda'}
+              <div className="pt-0.5 h-1.5 w-full rounded-full bg-[#2b2b40] overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${getWithdrawBarColor(p.lifeWithdrawRatioPct)}`}
+                  style={{ width: `${clampedRatio}%` }}
+                />
               </div>
             </div>
           </div>
 
-          {/* Last Transaction */}
-          <div className="lg:col-span-1 text-[11px] tabular-nums">
-            <div
-              className={`inline-flex items-center gap-1 font-semibold ${
-                isLastWithdraw ? 'text-[#ff8795]' : 'text-[#4fd1c5]'
-              }`}
-            >
-              {isLastWithdraw ? (
-                <>
-                  <ArrowUpRight className="w-3 h-3 shrink-0" />
-                  WD
-                </>
+          {/* 4. Serial & Gap Profile */}
+          <div className="lg:col-span-2 text-[11px] space-y-0.5 tabular-nums">
+            <div className="flex items-center gap-1.5 font-medium truncate">
+              {p.isSerialPlayer ? (
+                <span className="text-[#5ce1da]">
+                  Seri: Evet ({p.lifeSerialDays}g)
+                </span>
               ) : (
-                <>
-                  <ArrowDownLeft className="w-3 h-3 shrink-0" />
-                  YT
-                </>
+                <span className="text-[#9899ac]">
+                  Seri: Hayır (maks {p.lifeMaxDailyDepositCount}×)
+                </span>
               )}
             </div>
-            <div className="text-[10px] text-[#6c7293] truncate">
-              {formatIsoToTrDate(p.lifeLastTxIso)}
+            <div className="flex items-center gap-1.5 text-[10px]">
+              <span
+                className={
+                  p.gap30PlusCount > 0
+                    ? 'text-[#ff8795] font-medium'
+                    : p.gap15PlusCount > 0
+                      ? 'text-[#ffc554] font-medium'
+                      : 'text-[#6c7293]'
+                }
+              >
+                {p.lifeLongestGapDays !== null
+                  ? `Maks ara: ${p.lifeLongestGapDays}g`
+                  : 'Tek gün'}
+              </span>
+              <span className="text-[#3a3a54]">•</span>
+              <span className={isLastWithdraw ? 'text-[#ff8795]' : 'text-[#6c7293]'}>
+                Son: {isLastWithdraw ? 'WD' : 'YT'} {formatIsoToTrDate(p.lifeLastTxIso)}
+              </span>
             </div>
           </div>
 
-          {/* Recommended Bonus & 3x Max */}
+          {/* 5. Recommended Bonus */}
           <div className="lg:col-span-2 flex items-center justify-between lg:justify-end gap-2.5 tabular-nums">
             <div className="text-left lg:text-right">
               {!p.isActiveInPeriod ? (
@@ -946,7 +995,7 @@ export function GwLifeAnalyzer() {
                     {formatGwAmount(p.recommendedBonus)} TL
                   </div>
                   <div className="text-[10px] text-[#9899ac]">
-                    {config.cashoutMultiplier}x Maks: {formatGwAmount(p.maxCashout)} TL
+                    {config.cashoutMultiplier}x maks: {formatGwAmount(p.maxCashout)}
                   </div>
                 </>
               )}
@@ -957,119 +1006,329 @@ export function GwLifeAnalyzer() {
           </div>
         </button>
 
-        {/* Trend & Segment Pills */}
-        <div className="px-4 pb-3 flex flex-wrap gap-1.5 -mt-1.5">
-          <span
-            className={`px-2 py-0.5 rounded text-[10px] font-medium inline-flex items-center gap-1 ${getTrendBadgeStyle(
-              p.trend
-            )}`}
-          >
-            {p.trend === 'rising' && <TrendingUp className="w-3 h-3" />}
-            {p.trend === 'falling' && <TrendingDown className="w-3 h-3" />}
-            {p.trend === 'comeback' && <Zap className="w-3 h-3" />}
-            {TREND_LABELS[p.trend]}
-          </span>
-          {p.segments.slice(0, 4).map((tag) => (
-            <span
-              key={tag}
-              className={`px-2 py-0.5 rounded text-[10px] font-medium ${getSegmentStyle(tag)}`}
-            >
-              {LIFE_SEGMENT_LABELS[tag]}
-            </span>
-          ))}
-        </div>
-
-        {/* Expanded Deep-Dive Panel */}
+        {/* Expanded Factual Player Data Card */}
         {isExpanded && (
-          <div className="px-4 pb-4 pt-3 border-t border-[#2b2b40] bg-[#151521]/75 grid grid-cols-1 xl:grid-cols-12 gap-5">
-            {/* Column 1: Reasons & Trend Note */}
-            <div className="xl:col-span-4 space-y-3">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6c7293]">
-                Neden Bu Tutar?
+          <div className="px-4 pb-5 pt-4 border-t border-[#2b2b40] bg-[#151521]/85 space-y-4">
+            {/* 1. Crisp Factual Verdict Strip */}
+            <div
+              className={`rounded-xl px-4 py-3 border-l-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                p.withdrewAfterPeriodEnd
+                  ? 'bg-[#e03e52]/10 border-[#e03e52] text-[#ffd0d6]'
+                  : p.recommendedBonus > 0
+                    ? 'bg-[#11877b]/12 border-[#1bc5bd] text-[#e8eaf0]'
+                    : 'bg-[#2b2b40]/55 border-[#6c7293] text-[#d1d3e0]'
+              }`}
+            >
+              <div className="text-[13px] font-semibold text-white">
+                {p.quickSummary}
               </div>
-              <ul className="space-y-1.5 text-[12px] text-[#d1d3e0]">
-                {p.reasons.map((r, idx) => (
-                  <li key={idx} className="flex items-start gap-2">
-                    <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-[#3699ff] shrink-0" />
-                    <span>{r}</span>
-                  </li>
-                ))}
-              </ul>
-              <div className="rounded-lg bg-[#1e1e2d] border border-[#2b2b40] px-3 py-2 text-[11px] text-[#b5b5c3]">
-                <span className="font-semibold text-white">Eskiye Göre Durumu:</span>{' '}
-                {p.trendNote}
-              </div>
-              {p.withdrewAfterPeriodEnd && (
-                <div className="rounded-lg bg-[#e03e52]/12 border border-[#e03e52]/30 px-3 py-2 text-[11px] text-[#ff9ea9] flex items-start gap-2">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>
-                    Dikkat: Bu oyuncu seçtiğiniz tarih aralığı bittikten sonra çekim yapmış.
+              {p.recommendedBonus > 0 && (
+                <div className="text-left sm:text-right shrink-0 tabular-nums">
+                  <span className="text-[11px] text-[#9899ac] mr-2">Önerilen:</span>
+                  <span className="text-[16px] font-bold text-[#5ce1da]">
+                    {formatGwAmount(p.recommendedBonus)} TL
                   </span>
                 </div>
               )}
             </div>
 
-            {/* Column 2: Period + Life Behavioral Summary */}
-            <div className="xl:col-span-4 space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6c7293]">
-                Dönem & Life Özeti
-              </div>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12px] tabular-nums">
-                <span className="text-[#6c7293]">Dönem YT / WD:</span>
-                <span className="text-white font-medium">
-                  {p.periodDepositCount} YT / {p.periodWithdrawCount} WD
-                </span>
-                <span className="text-[#6c7293]">Toplam YT / WD (Life):</span>
-                <span className="text-white font-medium">
-                  {p.lifeDepositCount} YT / {p.lifeWithdrawCount} WD
-                </span>
-                <span className="text-[#6c7293]">Ortalama Yatırım (Life):</span>
-                <span className="text-white font-medium">
-                  {formatGwAmount(p.lifeAvgDeposit)} TL
-                </span>
-                <span className="text-[#6c7293]">En Yüksek Tek Yatırım:</span>
-                <span className="text-white font-medium">
-                  {formatGwAmount(p.lifeMaxSingleDeposit)} TL
-                </span>
-                <span className="text-[#6c7293]">Aynı Gün En Çok (Life):</span>
-                <span className="text-white font-medium">
-                  {formatGwAmount(p.lifeMaxDailyDepositSum)} TL ({p.lifeMaxDailyDepositCount} kez)
-                </span>
-                <span className="text-[#6c7293]">En Çok Yatırdığı Saat:</span>
-                <span className="text-white font-medium">{p.lifePeakHourWindow}</span>
-                <span className="text-[#6c7293]">En Çok Yatırdığı Gün:</span>
-                <span className="text-white font-medium">{p.lifePeakWeekday}</span>
-                <span className="text-[#6c7293]">Kaç Günde Bir Yatırıyor:</span>
-                <span className="text-white font-medium">
-                  {p.lifeAvgGapDays !== null
-                    ? `${p.lifeAvgGapDays.toFixed(1)} günde bir`
-                    : 'Sadece 1 gün'}
-                </span>
-                <span className="text-[#6c7293]">En Uzun Ara:</span>
-                <span className="text-white font-medium">
-                  {p.lifeLongestGapDays !== null ? `${p.lifeLongestGapDays} gün` : '—'}
-                </span>
-                <span className="text-[#6c7293]">İlk Yatırım:</span>
-                <span className="text-white font-medium">
-                  {p.lifeFirstDepositIso ? formatIsoToTrDate(p.lifeFirstDepositIso) : '—'}
-                </span>
-                <span className="text-[#6c7293]">Son İşlem:</span>
-                <span
-                  className={`font-medium ${
-                    p.lifeLastTxType === 'Withdraw' ? 'text-[#ff8795]' : 'text-[#5ce1da]'
+            {/* 2. Four Factual Player Profile Boxes (Serial, Gaps, Withdraw Status, Activity) */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+              <div className="rounded-xl bg-[#1e1e2d] border border-[#2b2b40] px-3.5 py-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6c7293]">
+                  Seri Yatırım ({config.serialMinDailyCount}+/gün)
+                </div>
+                <div
+                  className={`text-[14px] font-bold mt-1 ${
+                    p.isSerialPlayer ? 'text-[#5ce1da]' : 'text-white'
                   }`}
                 >
-                  {p.lifeLastTxType === 'Withdraw' ? 'Çekim' : 'Yatırım'} · {p.lifeLastTxDate}
-                </span>
+                  {p.isSerialPlayer ? `Evet (${p.lifeSerialDays} gün)` : 'Hayır'}
+                </div>
+                <div className="text-[11px] text-[#9899ac] mt-0.5">
+                  Günlük maks: {p.lifeMaxDailyDepositCount} kez · Dönem: {p.periodSerialDays} gün
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#1e1e2d] border border-[#2b2b40] px-3.5 py-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6c7293]">
+                  Yatırım Boşlukları (Ara)
+                </div>
+                <div
+                  className={`text-[14px] font-bold mt-1 ${
+                    p.gap30PlusCount > 0
+                      ? 'text-[#ff8795]'
+                      : p.gap15PlusCount > 0
+                        ? 'text-[#ffc554]'
+                        : 'text-white'
+                  }`}
+                >
+                  {p.lifeLongestGapDays !== null
+                    ? `En uzun ${p.lifeLongestGapDays} gün`
+                    : 'Tek gün'}
+                </div>
+                <div className="text-[11px] text-[#9899ac] mt-0.5">
+                  15+ gün: <strong className="text-white">{p.gap15PlusCount}×</strong> · 30+ gün:{' '}
+                  <strong className={p.gap30PlusCount > 0 ? 'text-[#ff8795]' : 'text-white'}>
+                    {p.gap30PlusCount}×
+                  </strong>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#1e1e2d] border border-[#2b2b40] px-3.5 py-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6c7293]">
+                  Çekim Durumu (Life)
+                </div>
+                <div
+                  className={`text-[14px] font-bold mt-1 ${
+                    p.lifeWithdrawRatioPct >= 85
+                      ? 'text-[#ff8795]'
+                      : p.lifeWithdrawRatioPct >= 60
+                        ? 'text-[#ffc554]'
+                        : 'text-white'
+                  }`}
+                >
+                  %{Math.round(p.lifeWithdrawRatioPct)} çekmiş
+                </div>
+                <div className="text-[11px] text-[#9899ac] mt-0.5 truncate">
+                  {p.lifeLastWithdrawDate
+                    ? `Son WD: ${formatGwAmount(p.lifeLastWithdrawAmount)} TL (${p.lifeLastWithdrawDate.slice(0, 10)})`
+                    : 'Hiç çekim yok'}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#1e1e2d] border border-[#2b2b40] px-3.5 py-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6c7293]">
+                  Aktiflik & Tempo
+                </div>
+                <div className="text-[14px] font-bold text-white mt-1 flex items-center gap-1.5">
+                  <span>{p.lifeActiveMonthsCount} ay aktif</span>
+                  <span className={`text-[11px] font-semibold inline-flex items-center gap-0.5 ${getTrendColorClass(p.trend)}`}>
+                    {p.trend === 'rising' && <TrendingUp className="w-3.5 h-3.5" />}
+                    {p.trend === 'falling' && <TrendingDown className="w-3.5 h-3.5" />}
+                    {p.trend === 'comeback' && <Zap className="w-3.5 h-3.5" />}
+                    {TREND_LABELS[p.trend]}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[#9899ac] mt-0.5">
+                  {p.lifeAvgGapDays !== null
+                    ? `Ort. ${p.lifeAvgGapDays.toFixed(1)} günde bir`
+                    : 'Tek gün'}
+                  {p.lifeDaysSinceLastDeposit !== null && ` · son YT ${p.lifeDaysSinceLastDeposit}g önce`}
+                </div>
               </div>
             </div>
 
-            {/* Column 3: Monthly History Bars */}
-            <div className="xl:col-span-4 space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6c7293]">
-                Aylık Hareket (12 Ay)
+            {/* 3. Period vs Life Summary Table + 12-Month Chart */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+              <div className="xl:col-span-5 rounded-xl bg-[#1e1e2d] border border-[#2b2b40] p-4 space-y-3.5">
+                <div className="grid grid-cols-2 gap-3 tabular-nums">
+                  <div className="rounded-lg bg-[#151521] p-3 border border-[#2b2b40] space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#5ce1da]">
+                      Seçili Dönem
+                    </div>
+                    {p.isActiveInPeriod ? (
+                      <div className="space-y-1 text-[12px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[#8e90a6]">Yatırım</span>
+                          <span className="font-semibold text-[#5ce1da]">
+                            {formatGwAmount(p.periodDeposit)} TL
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[#8e90a6]">Çekim</span>
+                          <span className="font-semibold text-[#ff8795]">
+                            {formatGwAmount(p.periodWithdraw)} TL
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2b2b40]">
+                          <span className="text-[#8e90a6]">Net</span>
+                          <span
+                            className={`font-semibold ${
+                              p.periodNetLoss >= 0 ? 'text-white' : 'text-[#ffc554]'
+                            }`}
+                          >
+                            {p.periodNetLoss >= 0
+                              ? `${formatGwAmount(p.periodNetLoss)} TL`
+                              : `+${formatGwAmount(Math.abs(p.periodNetLoss))} TL`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#6c7293]">
+                          <span>Adet / Oran</span>
+                          <span>
+                            {p.periodDepositCount} YT · {p.periodWithdrawCount} WD · %{Math.round(p.periodWithdrawRatioPct)}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[12px] text-[#6c7293] py-2">İşlem yok</div>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg bg-[#151521] p-3 border border-[#2b2b40] space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#8fc7ff]">
+                      Tüm Zamanlar (Life)
+                    </div>
+                    <div className="space-y-1 text-[12px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#8e90a6]">Yatırım</span>
+                        <span className="font-semibold text-[#8fc7ff]">
+                          {formatGwAmount(p.lifeDeposit)} TL
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#8e90a6]">Çekim</span>
+                        <span className="font-semibold text-[#ff9ea9]">
+                          {formatGwAmount(p.lifeWithdraw)} TL
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2b2b40]">
+                        <span className="text-[#8e90a6]">Net</span>
+                        <span
+                          className={`font-semibold ${
+                            p.lifeNetLoss >= 0 ? 'text-white' : 'text-[#ffc554]'
+                          }`}
+                        >
+                          {p.lifeNetLoss >= 0
+                            ? `${formatGwAmount(p.lifeNetLoss)} TL`
+                            : `+${formatGwAmount(Math.abs(p.lifeNetLoss))} TL`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#6c7293]">
+                        <span>Adet / Oran</span>
+                        <span>
+                          {p.lifeDepositCount} YT · {p.lifeWithdrawCount} WD · %{Math.round(p.lifeWithdrawRatioPct)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Key Numeric Profile */}
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12px] tabular-nums pt-1">
+                  <span className="text-[#6c7293]">Ortalama Yatırım (Life):</span>
+                  <span className="text-white font-medium text-right">
+                    {formatGwAmount(p.lifeAvgDeposit)} TL
+                  </span>
+                  <span className="text-[#6c7293]">Aylık Ort. Yatırım:</span>
+                  <span className="text-white font-medium text-right">
+                    {formatGwAmount(p.lifeMonthlyAvgDeposit)} TL
+                  </span>
+                  <span className="text-[#6c7293]">En Yüksek Tek Yatırım:</span>
+                  <span className="text-white font-medium text-right">
+                    {formatGwAmount(p.lifeMaxSingleDeposit)} TL
+                  </span>
+                  <span className="text-[#6c7293]">Aynı Gün En Çok:</span>
+                  <span className="text-white font-medium text-right">
+                    {formatGwAmount(p.lifeMaxDailyDepositSum)} TL ({p.lifeMaxDailyDepositCount}×)
+                  </span>
+                  <span className="text-[#6c7293]">İlk Yatırım / Son İşlem:</span>
+                  <span className="text-white font-medium text-right">
+                    {p.lifeFirstDepositIso ? formatIsoToTrDate(p.lifeFirstDepositIso) : '—'} →{' '}
+                    {formatIsoToTrDate(p.lifeLastTxIso)}
+                  </span>
+                  <span className="text-[#6c7293]">En Yoğun Gün / Saat:</span>
+                  <span className="text-white font-medium text-right">
+                    {p.lifePeakWeekday} · {p.lifePeakHourWindow.split(' ')[0]}
+                  </span>
+                </div>
               </div>
-              {renderMonthlyChart(p)}
+
+              <div className="xl:col-span-7">
+                <Monthly12Chart p={p} />
+              </div>
+            </div>
+
+            {/* 4. Bottom Row: Exact Selected-Period Transactions + Factual Data Notes */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+              {/* Period Transactions */}
+              <div className="xl:col-span-6 rounded-xl bg-[#1e1e2d] border border-[#2b2b40] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6c7293]">
+                    Seçili Dönem İşlemleri ({p.periodTransactions.length})
+                  </div>
+                  {p.afterPeriodWithdraws.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-[#e03e52]/20 text-[#ff8795] border border-[#e03e52]/35">
+                      <AlertTriangle className="w-3 h-3" />
+                      Dönem sonrası {p.afterPeriodWithdraws.length} çekim
+                    </span>
+                  )}
+                </div>
+
+                {p.periodTransactions.length === 0 ? (
+                  <div className="text-[12px] text-[#6c7293] py-2">
+                    Seçili tarih aralığında yatırım veya çekim işlemi yok.
+                  </div>
+                ) : (
+                  <div className="max-h-[168px] overflow-y-auto pr-1 divide-y divide-[#2b2b40]">
+                    {p.periodTransactions.slice(0, 40).map((tx) => (
+                      <div
+                        key={`${tx.type}-${tx.id}-${tx.dateTimeLabel}`}
+                        className="flex items-center justify-between py-1.5 text-[12px] tabular-nums"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              tx.type === 'Deposit'
+                                ? 'bg-[#11877b]/20 text-[#5ce1da]'
+                                : 'bg-[#e03e52]/20 text-[#ff8795]'
+                            }`}
+                          >
+                            {tx.type === 'Deposit' ? 'YT' : 'WD'}
+                          </span>
+                          <span className="text-[#b5b5c3]">{tx.dateTimeLabel}</span>
+                        </div>
+                        <span
+                          className={`font-semibold ${
+                            tx.type === 'Deposit' ? 'text-white' : 'text-[#ff8795]'
+                          }`}
+                        >
+                          {tx.type === 'Deposit' ? '+' : '-'}
+                          {formatGwAmount(tx.amount)} TL
+                        </span>
+                      </div>
+                    ))}
+                    {p.periodTransactions.length > 40 && (
+                      <div className="text-[10px] text-[#6c7293] text-center pt-1.5">
+                        +{p.periodTransactions.length - 40} işlem daha (CSV&apos;de tümü mevcut)
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Factual Gap & Bonus Notes */}
+              <div className="xl:col-span-6 rounded-xl bg-[#1e1e2d] border border-[#2b2b40] p-4 space-y-3">
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6c7293]">
+                    Oyuncu Profil Notları
+                  </div>
+                  <ul className="space-y-1 text-[12px] text-[#d1d3e0]">
+                    {p.factualNotes.map((n, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-[#8fc7ff] shrink-0" />
+                        <span>{n}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {p.reasons.length > 0 && (
+                  <div className="pt-2.5 border-t border-[#2b2b40] space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6c7293]">
+                      GW Hesap Özeti
+                    </div>
+                    <ul className="space-y-1 text-[11px] text-[#9899ac]">
+                      {p.reasons.map((r, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span className="mt-1.5 w-1 h-1 rounded-full bg-[#5ce1da] shrink-0" />
+                          <span>{r}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1092,7 +1351,7 @@ export function GwLifeAnalyzer() {
               </span>
             </div>
             <p className="text-xs text-[#6c7293] mt-0.5">
-              Son 12 aylık yatırım ve çekim dosyalarını yükleyin; ardından GW vermek istediğiniz tarih aralığını aşağıdan seçin. Sistem hem seçili döneme hem oyuncunun tüm geçmişine (Life) bakar.
+              Son 12 aylık yatırım ve çekim dosyalarını yükleyin; ardından bakmak istediğiniz tarih aralığını seçin.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -1274,7 +1533,7 @@ export function GwLifeAnalyzer() {
                 Bonus Kuralları (Life Destekli)
               </h3>
               <p className="text-xs text-[#6c7293] mt-0.5">
-                Değişiklikler anında listeye yansır ve tarayıcınızda saklanır. Varsayılanlar cimri ve güvenli ayarlıdır.
+                Seri yatırımcı varsayılanı: aynı gün en az <strong>4 yatırım</strong> ve bunu en az <strong>2 farklı gün</strong> yapan oyuncular.
               </p>
             </div>
             <button
@@ -1348,12 +1607,30 @@ export function GwLifeAnalyzer() {
               </div>
             </div>
 
-            {/* Period Caps & Safety */}
+            {/* Period Caps & Serial Rules */}
             <div className="space-y-3">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8fc7ff]">
-                Dönem Güvenlik & Seri Kuralları
+                Seri Yatırımcı & Güvenlik
               </div>
               <div className="grid grid-cols-2 gap-3">
+                <ConfigNumberField
+                  label="Günlük Seri Eşiği"
+                  value={config.serialMinDailyCount}
+                  onChange={(v) => updateConfig('serialMinDailyCount', Math.round(v))}
+                  min={2}
+                  max={20}
+                  suffix="×"
+                  hint="3'ten fazla → en az 4"
+                />
+                <ConfigNumberField
+                  label="En Az Seri Gün"
+                  value={config.serialMinDays}
+                  onChange={(v) => updateConfig('serialMinDays', Math.round(v))}
+                  min={1}
+                  max={30}
+                  suffix="gün"
+                  hint="1 günden fazla → en az 2"
+                />
                 <ConfigNumberField
                   label="Dönem Çekim Bloku"
                   value={config.maxWithdrawRatioPct}
@@ -1364,25 +1641,9 @@ export function GwLifeAnalyzer() {
                   hint="Dönem WD/YT ≥ % ise verme"
                 />
                 <ConfigNumberField
-                  label="Seri Gün Eşiği"
-                  value={config.serialMinDailyCount}
-                  onChange={(v) => updateConfig('serialMinDailyCount', Math.round(v))}
-                  min={2}
-                  max={20}
-                  suffix="×"
-                />
-                <ConfigNumberField
                   label="Seri Gün Tavanı"
                   value={config.serialDailyCapPct}
                   onChange={(v) => updateConfig('serialDailyCapPct', v)}
-                  min={5}
-                  max={100}
-                  suffix="%"
-                />
-                <ConfigNumberField
-                  label="Tekil İşlem Tavanı"
-                  value={config.singleDepositCapPct}
-                  onChange={(v) => updateConfig('singleDepositCapPct', v)}
                   min={5}
                   max={100}
                   suffix="%"
@@ -1487,12 +1748,10 @@ export function GwLifeAnalyzer() {
             Life destekli GW testi için dosyaları yükleyin
           </h3>
           <p className="text-[13px] text-[#9899ac] max-w-xl mx-auto mt-2 leading-relaxed">
-            12 aylık (veya daha uzun) yatırım ve çekim dosyalarını yüklediğinizde önce odaklanmak
-            istediğiniz tarih aralığını seçeceksiniz. Sistem{' '}
-            <span className="text-white font-medium">seçili dönemde aktif oyuncuları</span>{' '}
-            tüm geçmişleriyle birlikte inceler; seçili tarihlerde işlem yapmamış eski oyuncuları ise
-            ayrı <span className="text-[#8fc7ff] font-medium">Dönem Dışı (Life)</span> sekmesinde
-            tutar.
+            12 aylık yatırım ve çekim dosyalarını yükleyin, bakmak istediğiniz tarih aralığını seçin.
+            Her oyuncuyu tek bakışta (hangi gün, hangi saat yatırıyor, aylık grafik, seri yatırımcı mı)
+            inceleyebilir; dönem dışı eski oyuncuları ayrı{' '}
+            <span className="text-[#8fc7ff] font-medium">Dönem Dışı (Life)</span> sekmesinde görebilirsiniz.
           </p>
         </section>
       )}
@@ -1504,14 +1763,28 @@ export function GwLifeAnalyzer() {
           <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div className="relative overflow-hidden rounded-xl bg-[#2574d1] text-white p-5">
               <Users className="absolute -right-2 -bottom-2 w-20 h-20 text-white/15 pointer-events-none" />
-              <div className="relative text-2xl font-bold tabular-nums tracking-tight">
-                {formatGwAmount(analysis.summary.periodNetLossTotal)} TL
-              </div>
-              <div className="relative text-xs font-medium text-white/90 mt-1">
-                Dönem Net Kayıp
-              </div>
-              <div className="relative text-[11px] text-white/75 mt-1 tabular-nums">
-                Life Net: {formatGwAmount(analysis.summary.lifeNetLossTotal)} TL
+              <div className="relative space-y-1 tabular-nums text-[12px]">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-white/80 mb-1.5">
+                  Dönem Özeti
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/85">Yatırım</span>
+                  <span className="text-[14px] font-bold">
+                    {formatGwAmount(analysis.summary.periodDepositTotal)} TL
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/85">Çekim</span>
+                  <span className="text-[14px] font-bold">
+                    {formatGwAmount(analysis.summary.periodWithdrawTotal)} TL
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/20">
+                  <span className="text-white/85">Net</span>
+                  <span className="text-[14px] font-bold">
+                    {formatGwAmount(analysis.summary.periodNetLossTotal)} TL
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -1539,7 +1812,7 @@ export function GwLifeAnalyzer() {
               </div>
               <div className="relative text-[11px] text-white/75 mt-1 tabular-nums">
                 {analysis.summary.highPriorityCount} yüksek öncelik ·{' '}
-                {analysis.summary.fallingRegularCount} yatırımı düşüyor
+                {tabCounts.serial} seri yatırımcı
               </div>
             </div>
 
@@ -1561,7 +1834,7 @@ export function GwLifeAnalyzer() {
           {/* Main Table Card */}
           <section className="bg-[#1e1e2d] rounded-xl border border-[#2b2b40] overflow-hidden">
             <div className="p-4 sm:p-5 space-y-4 border-b border-[#2b2b40]">
-              {/* Segment Tabs with separated Dönem Dışı tab */}
+              {/* Segment Tabs */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
@@ -1570,6 +1843,7 @@ export function GwLifeAnalyzer() {
                     ['falling', 'Yatırımı Düşüyor', tabCounts.falling],
                     ['comeback', 'Geri Döndü', tabCounts.comeback],
                     ['serial', 'Seri Yatırımcılar', tabCounts.serial],
+                    ['gap30', '30+ Gün Ara Verenler', tabCounts.gap30],
                     ['last_wd', 'Son İşlemi Çekim', tabCounts.last_wd],
                     ['life_winner', "Life'da Kârda", tabCounts.life_winner],
                     ['active_all', 'Dönemde Aktif (Tümü)', tabCounts.active_all],
@@ -1635,8 +1909,7 @@ export function GwLifeAnalyzer() {
                     <strong>
                       {analysis.summary.rangeStartLabel} – {analysis.summary.rangeEndLabel}
                     </strong>{' '}
-                    tarihlerinde işlem yapmamıştır. Toplam (Life) kaybına göre büyükten küçüğe
-                    sıralanmıştır; ana GW öneri listesini etkilemezler.
+                    tarihlerinde işlem yapmamıştır. Life kaybına göre sıralanmıştır.
                   </span>
                 </div>
               )}
@@ -1727,20 +2000,12 @@ export function GwLifeAnalyzer() {
               </div>
             </div>
 
-            {/* Table Header */}
+            {/* Clean Table Header */}
             <div className="hidden lg:grid grid-cols-12 gap-3 px-4 py-2.5 bg-[#151521]/60 border-b border-[#2b2b40] text-[10px] font-semibold uppercase tracking-wider text-[#6c7293]">
-              <div className="col-span-3">Skor · Oyuncu & Alışkanlık</div>
-              <div className="col-span-3 grid grid-cols-3 gap-2">
-                <span>Dönem YT</span>
-                <span>Dönem WD</span>
-                <span>Dönem Net</span>
-              </div>
-              <div className="col-span-3 grid grid-cols-3 gap-2 border-l border-[#2b2b40] pl-3">
-                <span>Life YT</span>
-                <span>Life WD</span>
-                <span>Life Net</span>
-              </div>
-              <div className="col-span-1">Son İşlem</div>
+              <div className="col-span-3">Oyuncu & Alışkanlık</div>
+              <div className="col-span-2">Seçili Dönem</div>
+              <div className="col-span-3">Tüm Zamanlar (Life)</div>
+              <div className="col-span-2">Seri & Ara Durumu</div>
               <div className="col-span-2 text-right pr-6">
                 Önerilen GW / {config.cashoutMultiplier}x
               </div>

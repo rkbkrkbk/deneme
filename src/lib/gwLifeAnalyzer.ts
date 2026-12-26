@@ -9,6 +9,8 @@ import {
 } from './gwAnalyzer';
 
 export interface GwLifeConfig extends GwAlgorithmConfig {
+  /** Minimum number of days with >= serialMinDailyCount deposits to be a serial investor */
+  serialMinDays: number;
   /** Block GW if player is profitable or break-even in their entire Life history */
   blockIfLifeProfitable: boolean;
   /** Block GW if Life withdraw/deposit ratio exceeds this % */
@@ -36,7 +38,8 @@ export const DEFAULT_GW_LIFE_CONFIG: GwLifeConfig = {
   roundStep: 50,
   dormantDaysThreshold: 7,
   rareMaxDeposits: 2,
-  serialMinDailyCount: 2,
+  serialMinDailyCount: 4, // günlük 3'ten fazla (en az 4 yatırım)
+  serialMinDays: 2, // bunu 1 günden fazla yapan (en az 2 farklı gün)
   vipLossThreshold: 25000,
   allowSingleDepNoWd: true,
   blockIfLifeProfitable: true,
@@ -86,6 +89,14 @@ export type GwLifeSegment =
   | 'comeback_player'
   | 'inactive_high_life';
 
+export interface GwPeriodTxItem {
+  id: string;
+  type: 'Deposit' | 'Withdraw';
+  amount: number;
+  dateIso: string;
+  dateTimeLabel: string;
+}
+
 export interface GwLifePlayerAnalysis {
   userKey: string;
   loginName: string;
@@ -100,26 +111,38 @@ export interface GwLifePlayerAnalysis {
   lifeDepositCount: number;
   lifeWithdrawCount: number;
   lifeActiveDays: number;
+  lifeActiveMonthsCount: number;
+  lifeMonthlyAvgDeposit: number;
   lifeSerialDays: number;
   lifeAvgDeposit: number;
   lifeMaxSingleDeposit: number;
   lifeMaxDailyDepositSum: number;
   lifeMaxDailyDepositCount: number;
+  lifeMaxDailyDepositDate: string;
   lifeFirstDepositDate: string | null;
   lifeFirstDepositIso: string | null;
   lifeLastDepositDate: string | null;
   lifeLastDepositIso: string | null;
   lifeLastWithdrawDate: string | null;
+  lifeLastWithdrawAmount: number;
   lifeLastTxType: 'Deposit' | 'Withdraw';
   lifeLastTxDate: string;
   lifeLastTxIso: string;
   lifeDaysSinceLastDeposit: number | null;
   lifeAvgGapDays: number | null;
   lifeLongestGapDays: number | null;
+  lifeLongestGapFromIso: string | null;
+  lifeLongestGapToIso: string | null;
+  gap15PlusCount: number;
+  gap30PlusCount: number;
+  gapLabel: string;
   lifePeakHourWindow: string; // e.g. "Akşam (18:00–24:00)"
   lifePeakWeekday: string; // e.g. "Cumartesi"
   lifeTenureDays: number; // days from first tx to dataset max date
   monthly: GwMonthlyStat[];
+  monthly12: GwMonthlyStat[]; // Always 12 calendar months with full Turkish names
+  lifeIsSerial: boolean;
+  isSerialPlayer: boolean;
 
   // Selected Period (focus window)
   isActiveInPeriod: boolean;
@@ -141,13 +164,18 @@ export interface GwLifePlayerAnalysis {
   periodLastTxDate: string | null;
   periodDaysSinceLastDeposit: number | null;
   periodDailyDeposits: GwDailyDeposit[];
+  periodTransactions: GwPeriodTxItem[];
+  afterPeriodWithdraws: GwPeriodTxItem[];
   withdrewAfterPeriodEnd: boolean;
 
-  // Behavioral insights (plain Turkish labels)
+  // Behavioral insights (factual plain Turkish)
   trend: GwLifeTrend;
   trendNote: string;
+  paceChangePct: number | null;
   behaviorStyle: GwBehaviorStyle;
   behaviorLabel: string;
+  quickSummary: string;
+  factualNotes: string[];
   segments: GwLifeSegment[];
 
   // Decision outputs
@@ -213,9 +241,9 @@ export interface GwLifeResult {
   players: GwLifePlayerAnalysis[];
 }
 
-const MONTH_SHORT_TR = [
-  'Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz',
-  'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara',
+const MONTH_FULL_TR = [
+  'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
+  'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık',
 ];
 
 const WEEKDAY_TR = [
@@ -246,8 +274,37 @@ export function addDaysIso(iso: string, deltaDays: number): string {
 
 function monthLabel(monthKey: string): string {
   const [y, m] = monthKey.split('-').map(Number);
-  const shortY = String(y).slice(-2);
-  return `${MONTH_SHORT_TR[(m - 1) % 12]} ${shortY}`;
+  return `${MONTH_FULL_TR[(m - 1) % 12]} ${y}`;
+}
+
+function build12MonthTimeline(endIso: string, monthMap: Map<string, GwMonthlyStat>): GwMonthlyStat[] {
+  const [endY, endM] = endIso ? endIso.split('-').map(Number) : [new Date().getFullYear(), 12];
+  const result: GwMonthlyStat[] = [];
+  for (let offset = 11; offset >= 0; offset--) {
+    const dt = new Date(Date.UTC(endY, endM - 1 - offset, 1));
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    const key = `${y}-${String(m).padStart(2, '0')}`;
+    const existing = monthMap.get(key);
+    if (existing) {
+      result.push({
+        ...existing,
+        label: MONTH_FULL_TR[m - 1],
+        netLoss: existing.deposit - existing.withdraw,
+      });
+    } else {
+      result.push({
+        monthKey: key,
+        label: MONTH_FULL_TR[m - 1],
+        deposit: 0,
+        withdraw: 0,
+        depositCount: 0,
+        withdrawCount: 0,
+        netLoss: 0,
+      });
+    }
+  }
+  return result;
 }
 
 function roundDownToStep(value: number, step: number): number {
@@ -399,6 +456,8 @@ export function analyzeGwLife(
     let periodLastTx: GwTransaction | null = null;
     let periodLastDep: GwTransaction | null = null;
     const periodDailyMap = new Map<string, GwDailyDeposit>();
+    const periodTransactions: GwPeriodTxItem[] = [];
+    const afterPeriodWithdraws: GwPeriodTxItem[] = [];
     let withdrewAfterPeriodEnd = false;
 
     for (const tx of txs) {
@@ -446,6 +505,13 @@ export function analyzeGwLife(
           if (tx.amount > periodMaxSingleDeposit) periodMaxSingleDeposit = tx.amount;
           periodLastTx = tx;
           periodLastDep = tx;
+          periodTransactions.push({
+            id: tx.id,
+            type: 'Deposit',
+            amount: tx.amount,
+            dateIso: tx.dateIso,
+            dateTimeLabel: tx.dateTimeLabel,
+          });
           const pd = periodDailyMap.get(tx.dateIso);
           if (pd) {
             pd.count++;
@@ -465,11 +531,29 @@ export function analyzeGwLife(
           periodWithdraw += tx.amount;
           periodWithdrawCount++;
           periodLastTx = tx;
+          periodTransactions.push({
+            id: tx.id,
+            type: 'Withdraw',
+            amount: tx.amount,
+            dateIso: tx.dateIso,
+            dateTimeLabel: tx.dateTimeLabel,
+          });
         } else if (tx.dateIso > safeEnd) {
           withdrewAfterPeriodEnd = true;
+          afterPeriodWithdraws.push({
+            id: tx.id,
+            type: 'Withdraw',
+            amount: tx.amount,
+            dateIso: tx.dateIso,
+            dateTimeLabel: tx.dateTimeLabel,
+          });
         }
       }
     }
+
+    // Reverse so newest selected-period transactions appear first
+    periodTransactions.reverse();
+    afterPeriodWithdraws.reverse();
 
     lifeDepositTotal += lifeDeposit;
     lifeWithdrawTotal += lifeWithdraw;
@@ -487,20 +571,36 @@ export function analyzeGwLife(
     const lifeSerialDays = lifeDailyArr.filter((d) => d.count >= config.serialMinDailyCount).length;
     let lifeMaxDailyDepositSum = 0;
     let lifeMaxDailyDepositCount = 0;
+    let lifeMaxDailyDepositDate = '';
     for (const d of lifeDailyArr) {
-      if (d.total > lifeMaxDailyDepositSum) lifeMaxDailyDepositSum = d.total;
+      if (d.total > lifeMaxDailyDepositSum) {
+        lifeMaxDailyDepositSum = d.total;
+        lifeMaxDailyDepositDate = d.dateIso;
+      }
       if (d.count > lifeMaxDailyDepositCount) lifeMaxDailyDepositCount = d.count;
     }
 
     let lifeAvgGapDays: number | null = null;
     let lifeLongestGapDays: number | null = null;
+    let lifeLongestGapFromIso: string | null = null;
+    let lifeLongestGapToIso: string | null = null;
+    let gap15PlusCount = 0;
+    let gap30PlusCount = 0;
     if (lifeDailyArr.length >= 2) {
       let sumGap = 0;
       let maxGap = 0;
       for (let i = 1; i < lifeDailyArr.length; i++) {
-        const g = diffDaysIso(lifeDailyArr[i - 1].dateIso, lifeDailyArr[i].dateIso);
+        const fromIso = lifeDailyArr[i - 1].dateIso;
+        const toIso = lifeDailyArr[i].dateIso;
+        const g = diffDaysIso(fromIso, toIso);
         sumGap += g;
-        if (g > maxGap) maxGap = g;
+        if (g >= 15) gap15PlusCount++;
+        if (g >= 30) gap30PlusCount++;
+        if (g > maxGap) {
+          maxGap = g;
+          lifeLongestGapFromIso = fromIso;
+          lifeLongestGapToIso = toIso;
+        }
       }
       lifeAvgGapDays = sumGap / (lifeDailyArr.length - 1);
       lifeLongestGapDays = maxGap;
@@ -511,6 +611,16 @@ export function analyzeGwLife(
       : null;
     const lifeTenureDays = diffDaysIso(firstTx.dateIso, prepared.dataEndIso) + 1;
 
+    let gapLabel = 'Tek gün';
+    if (lifeDailyArr.length >= 2) {
+      if (gap30PlusCount >= 2) gapLabel = `Sık uzun ara (${gap30PlusCount}× 30+g)`;
+      else if (gap30PlusCount === 1) gapLabel = '1 kez 30+ gün ara';
+      else if (gap15PlusCount >= 2) gapLabel = `Ara sıra boşluk (${gap15PlusCount}× 15+g)`;
+      else if (gap15PlusCount === 1) gapLabel = '1 kez 15+ gün ara';
+      else if (lifeAvgGapDays !== null && lifeAvgGapDays <= 3.5) gapLabel = 'Çok düzenli (ara yok)';
+      else gapLabel = 'Düzenli';
+    }
+
     // Peak hour & weekday
     let peakHrIdx = 0;
     for (let i = 1; i < 4; i++) if (hourBuckets[i] > hourBuckets[peakHrIdx]) peakHrIdx = i;
@@ -519,10 +629,14 @@ export function analyzeGwLife(
     const lifePeakHourWindow = lifeDepositCount > 0 ? getHourWindowLabel(peakHrIdx * 6 + 1) : '—';
     const lifePeakWeekday = lifeDepositCount > 0 ? WEEKDAY_TR[peakDayIdx] : '—';
 
-    // Monthly array (chronological)
+    // Monthly arrays (active-only + full 12-month calendar timeline)
     const monthly = Array.from(monthMap.values())
       .map((m) => ({ ...m, netLoss: m.deposit - m.withdraw }))
       .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+    const monthly12 = build12MonthTimeline(prepared.dataEndIso || safeEnd, monthMap);
+    const lifeActiveMonthsCount = monthly.filter((m) => m.depositCount > 0 || m.withdrawCount > 0).length;
+    const lifeMonthlyAvgDeposit =
+      lifeActiveMonthsCount > 0 ? lifeDeposit / lifeActiveMonthsCount : 0;
 
     // Selected Period metrics
     const isActiveInPeriod = periodDepositCount > 0 || periodWithdrawCount > 0;
@@ -541,7 +655,10 @@ export function analyzeGwLife(
     const periodSerialDays = periodDailyDeposits.filter(
       (d) => d.count >= config.serialMinDailyCount
     ).length;
-    const periodIsSerial = periodSerialDays > 0;
+    const safeMinSerialDays = Math.max(1, config.serialMinDays);
+    const lifeIsSerial = lifeSerialDays >= safeMinSerialDays;
+    const periodIsSerial = periodSerialDays >= safeMinSerialDays;
+    const isSerialPlayer = lifeIsSerial || periodIsSerial;
     let periodMaxDailyDepositSum = 0;
     let periodMaxDailyDepositCount = 0;
     let periodMaxDailyDepositDate = '';
@@ -558,7 +675,8 @@ export function analyzeGwLife(
 
     // Trend analysis (compares recent pace vs older Life pace in plain Turkish)
     let trend: GwLifeTrend = 'steady';
-    let trendNote = 'Düzenli devam ediyor.';
+    let trendNote = 'Önceki dönemle benzer hızda.';
+    let paceChangePct: number | null = null;
     if (!isActiveInPeriod) {
       trend = 'dormant';
       trendNote =
@@ -585,28 +703,31 @@ export function analyzeGwLife(
         const prevTotal = prevTxs.reduce((s, t) => s + t.amount, 0);
         const prevDailyPace = prevTotal / Math.max(1, gapBeforePeriod);
         const curDailyPace = periodDeposit / Math.max(1, rangeSpanDays);
+        if (prevDailyPace > 0) {
+          paceChangePct = Math.round(((curDailyPace - prevDailyPace) / prevDailyPace) * 100);
+        }
         if (prevDailyPace > 0 && curDailyPace >= prevDailyPace * 1.35) {
           trend = 'rising';
-          trendNote = 'Eskiye göre daha fazla yatırım yapıyor.';
+          trendNote = `Yatırım hızı eskiye göre +%${paceChangePct ?? 0} artmış.`;
         } else if (prevDailyPace > 0 && curDailyPace <= prevDailyPace * 0.6) {
           trend = 'falling';
-          trendNote = 'Eskiye göre yatırımı düşmüş (ilgi gerekiyor).';
+          trendNote = `Yatırım hızı eskiye göre %${Math.abs(paceChangePct ?? 0)} düşmüş.`;
         } else {
           trend = 'steady';
-          trendNote = 'Eski hızında devam ediyor.';
+          trendNote = 'Önceki dönemle benzer hızda devam ediyor.';
         }
       }
     }
 
-    // Behavior style classification (plain Turkish)
+    // Behavior style classification (plain Turkish, strict serial rule: >=4/day on >=2 days)
     let behaviorStyle: GwBehaviorStyle = 'regular_steady';
     let behaviorLabel = 'Düzenli Oyuncu';
     if (lifeDepositCount === 1) {
       behaviorStyle = 'one_timer';
       behaviorLabel = 'Tek Seferlik';
-    } else if (lifeSerialDays >= 3 || (lifeActiveDays > 0 && lifeSerialDays / lifeActiveDays >= 0.4)) {
+    } else if (isSerialPlayer) {
       behaviorStyle = 'serial_heavy';
-      behaviorLabel = 'Seri Oyuncu';
+      behaviorLabel = 'Seri Yatırımcı';
     } else if (lifeAvgDeposit >= 5000 && lifeActiveDays >= 2) {
       behaviorStyle = 'big_ticket';
       behaviorLabel = 'Yüksek Tutarlı';
@@ -633,7 +754,7 @@ export function analyzeGwLife(
       }
       if (periodDepositCount === 1 && periodWithdrawCount >= 1) segments.push('single_dep_wd');
       if (periodDepositCount === 1 && periodWithdrawCount === 0) segments.push('single_dep_no_wd');
-      if (periodIsSerial) segments.push('serial_period');
+      if (isSerialPlayer) segments.push('serial_period');
       if (lifeNetLoss >= config.lifeMidLossThreshold) segments.push('life_vip_loss');
       if (trend === 'falling' && lifeActiveDays >= 5) segments.push('falling_regular');
       if (trend === 'comeback') segments.push('comeback_player');
@@ -693,10 +814,11 @@ export function analyzeGwLife(
         reasons.push(`Toplam (Life) kaybı: ${formatGwAmount(lifeNetLoss)} TL.`);
       }
 
-      if (periodIsSerial && config.serialBoostPct > 0) {
+      const serialQualifiesForBoost = periodIsSerial || (lifeIsSerial && periodSerialDays >= 1);
+      if (serialQualifiesForBoost && config.serialBoostPct > 0) {
         calc *= 1 + config.serialBoostPct / 100;
         reasons.push(
-          `Aynı gün birden fazla yatırım yaptığı için +%${config.serialBoostPct} eklendi (${periodSerialDays} gün, en çok ${periodMaxDailyDepositCount} kez / ${formatGwAmount(periodMaxDailyDepositSum)} TL).`
+          `Seri yatırımcı olduğu için +%${config.serialBoostPct} eklendi (Life: ${lifeSerialDays} gün, dönem: ${periodSerialDays} gün günde ${config.serialMinDailyCount}+ yatırım).`
         );
       }
 
@@ -758,7 +880,7 @@ export function analyzeGwLife(
           lifeNetLoss > 0
             ? clamp((Math.log10(Math.max(100, lifeNetLoss)) - 2.5) / 3.5, 0, 1) * 25
             : 0;
-        const habitPts = Math.min(20, (periodIsSerial ? 10 : 0) + Math.min(10, Math.round(lifeActiveDays / 3)));
+        const habitPts = Math.min(20, (isSerialPlayer ? 10 : 0) + Math.min(10, Math.round(lifeActiveDays / 3)));
         const urgencyPts =
           trend === 'falling'
             ? 15
@@ -778,7 +900,7 @@ export function analyzeGwLife(
           trend === 'falling'
         ) {
           tier = 'high';
-        } else if (priorityScore >= 42 || periodIsSerial) {
+        } else if (priorityScore >= 42 || isSerialPlayer) {
           tier = 'recommended';
         } else {
           tier = 'review';
@@ -786,6 +908,52 @@ export function analyzeGwLife(
       }
     } else {
       reasons.push(blockReason);
+    }
+
+    // Build strictly factual plain-Turkish summary & data notes (balanced YT/WD/Net, no marketing fluff)
+    let quickSummary = '';
+    if (!isActiveInPeriod) {
+      quickSummary = `Seçili dönemde işlem yok · Life: ${formatGwAmount(lifeDeposit)} TL YT / ${formatGwAmount(lifeWithdraw)} TL WD / ${
+        lifeNetLoss >= 0
+          ? `${formatGwAmount(lifeNetLoss)} TL net kayıp`
+          : `+${formatGwAmount(Math.abs(lifeNetLoss))} TL net kâr`
+      } · ${lifeActiveMonthsCount} ay aktif.`;
+    } else if (recommendedBonus > 0) {
+      quickSummary = `${behaviorLabel} · ${gapLabel} · Dönem: ${formatGwAmount(periodDeposit)} TL YT / ${formatGwAmount(periodWithdraw)} TL WD · Life: ${formatGwAmount(lifeDeposit)} TL YT / ${formatGwAmount(lifeWithdraw)} TL WD.`;
+    } else {
+      quickSummary = blockReason || 'Bu dönem GW önerilmiyor.';
+    }
+
+    const factualNotes: string[] = [];
+    if (isSerialPlayer) {
+      factualNotes.push(
+        `Seri yatırımcı: Life'da ${lifeSerialDays} gün (seçili dönemde ${periodSerialDays} gün) günde ${config.serialMinDailyCount}+ yatırım yapmış. En yoğun gün: ${lifeMaxDailyDepositDate ? formatIsoToTrDate(lifeMaxDailyDepositDate) : '—'} (${lifeMaxDailyDepositCount} kez / ${formatGwAmount(lifeMaxDailyDepositSum)} TL).`
+      );
+    } else if (lifeDepositCount >= 2) {
+      factualNotes.push(
+        `Seri yatırımcı değil (günlük maks ${lifeMaxDailyDepositCount} yatırım; eşik: ${config.serialMinDailyCount}+ yatırım × ${config.serialMinDays}+ gün).`
+      );
+    }
+    if (lifeLongestGapDays !== null && lifeLongestGapFromIso && lifeLongestGapToIso) {
+      factualNotes.push(
+        `En uzun yatırım boşluğu: ${lifeLongestGapDays} gün (${formatIsoToTrDate(lifeLongestGapFromIso)} – ${formatIsoToTrDate(lifeLongestGapToIso)}).`
+      );
+    }
+    if (gap30PlusCount > 0 || gap15PlusCount > 0) {
+      factualNotes.push(
+        `Boşluk sayıları: 15+ gün ara ${gap15PlusCount} kez · 30+ gün ara ${gap30PlusCount} kez.`
+      );
+    } else if (lifeDailyArr.length >= 2) {
+      factualNotes.push('15 gün veya üzerinde yatırım boşluğu vermemiş.');
+    }
+    if (trend !== 'steady' && trend !== 'dormant') {
+      factualNotes.push(trendNote);
+    }
+    if (withdrewAfterPeriodEnd && afterPeriodWithdraws.length > 0) {
+      const afterSum = afterPeriodWithdraws.reduce((s, w) => s + w.amount, 0);
+      factualNotes.push(
+        `Dönem sonrası çekim: ${afterPeriodWithdraws.length} işlem / toplam ${formatGwAmount(afterSum)} TL.`
+      );
     }
 
     players.push({
@@ -800,26 +968,38 @@ export function analyzeGwLife(
       lifeDepositCount,
       lifeWithdrawCount,
       lifeActiveDays,
+      lifeActiveMonthsCount,
+      lifeMonthlyAvgDeposit,
       lifeSerialDays,
       lifeAvgDeposit,
       lifeMaxSingleDeposit,
       lifeMaxDailyDepositSum,
       lifeMaxDailyDepositCount,
+      lifeMaxDailyDepositDate,
       lifeFirstDepositDate: lifeFirstDep?.dateTimeLabel ?? null,
       lifeFirstDepositIso: lifeFirstDep?.dateIso ?? null,
       lifeLastDepositDate: lifeLastDep?.dateTimeLabel ?? null,
       lifeLastDepositIso: lifeLastDep?.dateIso ?? null,
       lifeLastWithdrawDate: lifeLastWd?.dateTimeLabel ?? null,
+      lifeLastWithdrawAmount: lifeLastWd?.amount ?? 0,
       lifeLastTxType: lastTx.type,
       lifeLastTxDate: lastTx.dateTimeLabel,
       lifeLastTxIso: lastTx.dateIso,
       lifeDaysSinceLastDeposit,
       lifeAvgGapDays,
       lifeLongestGapDays,
+      lifeLongestGapFromIso,
+      lifeLongestGapToIso,
+      gap15PlusCount,
+      gap30PlusCount,
+      gapLabel,
       lifePeakHourWindow,
       lifePeakWeekday,
       lifeTenureDays,
       monthly,
+      monthly12,
+      lifeIsSerial,
+      isSerialPlayer,
       isActiveInPeriod,
       periodDeposit,
       periodWithdraw,
@@ -839,11 +1019,16 @@ export function analyzeGwLife(
       periodLastTxDate: periodLastTx?.dateTimeLabel ?? null,
       periodDaysSinceLastDeposit,
       periodDailyDeposits,
+      periodTransactions,
+      afterPeriodWithdraws,
       withdrewAfterPeriodEnd,
       trend,
       trendNote,
+      paceChangePct,
       behaviorStyle,
       behaviorLabel,
+      quickSummary,
+      factualNotes,
       segments,
       tier,
       blockReason,
@@ -999,7 +1184,11 @@ export function buildGwLifeCsv(players: GwLifePlayerAnalysis[]): string {
     'Durum / Trend',
     'En Çok Yatırdığı Saat',
     'En Çok Yatırdığı Gün',
+    'Aktif Ay (12 Ay)',
+    'Ort. Yatırım Aralığı (Gün)',
     'En Uzun Ara (Gün)',
+    '15+ Gün Ara Sayısı',
+    '30+ Gün Ara Sayısı',
     'Son İşlem Tipi',
     'Son İşlem Tarihi',
     'Not / Neden',
@@ -1030,7 +1219,11 @@ export function buildGwLifeCsv(players: GwLifePlayerAnalysis[]): string {
         TREND_LABELS[p.trend],
         p.lifePeakHourWindow,
         p.lifePeakWeekday,
+        p.lifeActiveMonthsCount,
+        p.lifeAvgGapDays !== null ? p.lifeAvgGapDays.toFixed(1) : '',
         p.lifeLongestGapDays ?? '',
+        p.gap15PlusCount,
+        p.gap30PlusCount,
         p.lifeLastTxType === 'Withdraw' ? 'Çekim' : 'Yatırım',
         p.lifeLastTxDate,
         p.reasons.join(' | '),
